@@ -55,6 +55,7 @@
             android:launchMode="singleTop" />
 
         <activity android:name=".DictationHistoryActivity" android:exported="false" />
+        <activity android:name=".MeetingActivity" android:exported="false" />
 
         <activity android:name=".NoteCameraActivity" android:exported="false"
             android:theme="@style/Theme.NoteCamera"

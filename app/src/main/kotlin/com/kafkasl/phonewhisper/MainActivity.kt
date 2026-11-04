@@ -240,6 +240,10 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, DictationHistoryActivity::class.java))
         })
         root.addView(homeSpacer(weight = 0f, minDp = 16))
+        root.addView(homeAccessRow("Mode Réunion", "Pseudo-live avec attribution des locuteurs", R.drawable.ic_mic, minHeightDp = 88) {
+            startActivity(Intent(this, MeetingActivity::class.java))
+        })
+        root.addView(homeSpacer(weight = 0f, minDp = 16))
         root.addView(sectionHeader("Réglages").apply {
             textSize = 24f
             ResourcesCompat.getFont(this@MainActivity, R.font.caveat)?.let {
