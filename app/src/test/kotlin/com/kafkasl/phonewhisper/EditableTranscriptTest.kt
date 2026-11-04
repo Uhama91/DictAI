@@ -4,6 +4,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EditableTranscriptTest {
+    @Test fun `revising a recognized word keeps speech flowing after an edit`() {
+        val buffer = EditableTranscript()
+        buffer.update("Je fais une inserts")
+        buffer.edit("Je fais une insertion")
+        assertEquals("Je fais une insertion et je continue",
+            buffer.update("Je fais une insertion et je continue"))
+        assertEquals("Je fais une insertion et je continue à parler",
+            buffer.update("Je fais une insertion et je continue à parler"))
+    }
+    @Test fun `recognizer revisions keep intentional deletions protected`() {
+        val buffer = EditableTranscript()
+        buffer.update("Je corrige cette faute")
+        buffer.edit("Je corrige")
+        assertEquals("Je corrige et je continue", buffer.update("Je corrige cette erreur et je continue"))
+    }
+    @Test fun `recognizer word splitting does not interrupt continued speech`() {
+        val buffer = EditableTranscript()
+        buffer.update("J’ai quatre vingt euros")
+        buffer.edit("J’ai quatre-vingts euros")
+        assertEquals("J’ai quatre-vingts euros et je poursuis",
+            buffer.update("J’ai quatre-vingts euros et je poursuis"))
+    }
+    @Test fun `revisions before the protected boundary cannot duplicate recognized words`() {
+        val buffer = EditableTranscript()
+        buffer.update("Je fais une insertion")
+        buffer.edit("Je fais une insertion corrigée")
+        assertEquals("Je fais une insertion corrigée et je continue",
+            buffer.update("Je fais une très bonne insertion et je continue"))
+    }
+    @Test fun `an unrelated recognition rewrite cannot restore an erased draft`() {
+        val buffer = EditableTranscript()
+        buffer.update("Bonjour le monde.")
+        buffer.edit("")
+        assertEquals("", buffer.update("Je préfère recommencer autrement."))
+    }
     @Test fun `correcting Grok does not protect unrelated dictated hesitations`() {
         val buffer = EditableTranscript()
         buffer.update("Je consulte grek euh demain")

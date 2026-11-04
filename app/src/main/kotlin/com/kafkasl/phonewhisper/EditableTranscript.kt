@@ -49,7 +49,7 @@ internal class EditableTranscript {
             return SpeechCapitalization.normalize(transform(text), language = language, protectedTerms = protectedTerms)
                 .also { displayed = it }
         }
-        protectedWords = mapBoundary(raw, next, protectedWords)
+        protectedWords = mapBoundary(raw, next, protectedWords) ?: return displayed
         raw = next
         val prefix = edited.orEmpty()
         val tail = SpeechCapitalization.normalize(
@@ -102,32 +102,53 @@ internal class EditableTranscript {
     }
 
     /** Align ASR revisions, including inserted/deleted words, without counting user-added words. */
-    private fun mapBoundary(old: List<String>, next: List<String>, boundary: Int): Int {
+    private fun mapBoundary(old: List<String>, next: List<String>, boundary: Int): Int? {
+        fun word(value: String) = value.trim { !it.isLetterOrDigit() }.replace('’', '\'').lowercase(java.util.Locale.ROOT)
+        val previous = old.map(::word)
+        val incoming = next.map(::word)
         var common = 0
-        while (common < minOf(old.size, next.size) && old[common] == next[common]) common++
+        while (common < minOf(previous.size, incoming.size) && previous[common] == incoming[common]) common++
         if (boundary <= common) return boundary
-        val a = old.drop(common)
-        val b = next.drop(common)
-        // Cap pathological complete rewrites: retain the edited prefix and a conservative boundary.
-        if (a.size.toLong() * b.size > 1_000_000) return minOf(boundary, next.size)
+        val a = previous.drop(common)
+        val b = incoming.drop(common)
+        // An ambiguous complete rewrite must not resurrect words removed by the user.
+        if (a.size.toLong() * b.size > 1_000_000) return null
         val costs = Array(a.size + 1) { IntArray(b.size + 1) }
+        val matched = Array(a.size + 1) { IntArray(b.size + 1) }
         for (i in a.size downTo 0) for (j in b.size downTo 0) {
             costs[i][j] = when {
                 i == a.size -> b.size - j
                 j == b.size -> a.size - i
-                else -> minOf(costs[i + 1][j + 1] + if (a[i] == b[j]) 0 else 1,
-                    costs[i + 1][j] + 1, costs[i][j + 1] + 1)
+                else -> {
+                    val same = a[i] == b[j]
+                    var bestCost = costs[i + 1][j + 1] + if (same) 0 else 1
+                    var bestMatches = matched[i + 1][j + 1] + if (same) 1 else 0
+                    fun consider(cost: Int, matches: Int) {
+                        if (cost < bestCost || cost == bestCost && matches > bestMatches) {
+                            bestCost = cost; bestMatches = matches
+                        }
+                    }
+                    consider(costs[i + 1][j] + 1, matched[i + 1][j])
+                    consider(costs[i][j + 1] + 1, matched[i][j + 1])
+                    matched[i][j] = bestMatches
+                    bestCost
+                }
             }
         }
-        var i = 0; var j = 0
+        var i = 0; var j = 0; var edits = 0; var matches = common
         while (i < boundary - common) {
             when {
-                j == b.size -> i++
-                costs[i][j] == costs[i + 1][j + 1] + if (a[i] == b[j]) 0 else 1 -> { i++; j++ }
-                costs[i][j] == costs[i + 1][j] + 1 -> i++
-                else -> j++
+                j == b.size -> { i++; edits++ }
+                costs[i][j] == costs[i + 1][j + 1] + (if (a[i] == b[j]) 0 else 1) &&
+                    matched[i][j] == matched[i + 1][j + 1] + (if (a[i] == b[j]) 1 else 0) -> {
+                    if (a[i] == b[j]) matches++ else edits++
+                    i++; j++
+                }
+                costs[i][j] == costs[i + 1][j] + 1 && matched[i][j] == matched[i + 1][j] -> { i++; edits++ }
+                else -> { j++; edits++ }
             }
         }
+        if (edits > maxOf(1, boundary / 2) || matches == 0 && !(boundary == 1 && edited?.isNotEmpty() == true)) return null
         return common + j
     }
 }
