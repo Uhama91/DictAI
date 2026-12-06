@@ -29,7 +29,15 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            runCatching {
+                event.packageName?.toString()?.let { pkg ->
+                    OverlaySuppressionBridge.onForegroundPackage(pkg)
+                }
+            }
+        }
+    }
     override fun onInterrupt() {}
 
     override fun onDestroy() {
