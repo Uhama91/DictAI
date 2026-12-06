@@ -189,6 +189,7 @@ class OverlayService : Service() {
         const val ACTION_THEME_CHANGED = "com.uhama.whisperpin.THEME_CHANGED"
         const val ACTION_TOGGLE_MANUAL_HIDE = "com.uhama.whisperpin.TOGGLE_MANUAL_HIDE"
         const val ACTION_REFRESH_SUPPRESSION = "com.uhama.whisperpin.REFRESH_SUPPRESSION"
+        const val ACTION_REFRESH_ACCESSIBILITY_STATUS = "com.kafkasl.phonewhisper.REFRESH_ACCESSIBILITY_STATUS"
         private const val DOUBLE_TAP_MS = 280L
         private const val RECORD_STOP_TIMEOUT_MS = 1_000L
         @Volatile var micArmed = false
@@ -387,7 +388,6 @@ class OverlayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        isRunning = true
         lastNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         micArmed = false
         createChannel()
@@ -397,6 +397,7 @@ class OverlayService : Service() {
         suppressionController = controller
         overlaySuppressed = controller.currentDecision().shouldDetachWindow
         if (!startForegroundSpecialUse()) return
+        isRunning = true
         showButton()
         purpose = draftStore.purpose
         recoveredDraft = draftStore.load()
@@ -417,6 +418,9 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (isRunning && (intent?.action == ACTION_REFRESH_ACCESSIBILITY_STATUS || intent?.action == null)) {
+            updateNotif()
+        }
         if (intent?.action == ACTION_CAPTURE_RESULT) finishPendingImage()
         if (intent?.action == ACTION_THEME_CHANGED) refreshOverlayTheme()
         if (intent?.action == ACTION_EXPORT_CLOSED && state == State.PAUSED &&
@@ -489,11 +493,33 @@ class OverlayService : Service() {
         }
     }
 
+    private fun accessibilityRepairIntent(): Intent {
+        val settingsIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (settingsIntent.resolveActivity(packageManager) != null) {
+            settingsIntent
+        } else {
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+    }
+
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         val ch = NotificationChannel(CHANNEL_ID, "DictAI", NotificationManager.IMPORTANCE_MIN)
         ch.setShowBadge(false)
         nm.createNotificationChannel(ch)
+    }
+
+    private fun executeInsertion(text: String, preserveClipboard: Boolean): InjectionResult {
+        val result = runCatching {
+            InsertionDiagnostics.insert(this, text, preserveClipboard)
+        }.getOrElse {
+            Log.w(TAG, "event=injection outcome=failure type=${it.javaClass.simpleName}")
+            InjectionResult.Failed
+        }
+        if (InjectionGateway.current() == null) {
+            updateNotif()
+        }
+        return result
     }
 
     private fun buildNotification(): Notification {
@@ -515,27 +541,56 @@ class OverlayService : Service() {
             togglePendingIntent,
         ).build()
 
-        val contentText = if (overlaySuppressed || manualHidden) {
-            "Pastille masquée · appuyez pour réafficher"
-        } else {
-            when (state) {
-                State.MIC_UNARMED -> "Ouvre l'app pour activer le micro"
-                State.RECORDING -> "Enregistrement..."
-                State.PAUSING -> "Mise en pause…"
-                State.PAUSED -> "Dictée en pause — appuyez pour reprendre"
-                State.TRANSCRIBING -> "Transcription..."
-                State.CANCELLING -> "Annulation de la dictée…"
-                else -> "Appuie sur le bouton pour dicter"
-            }
-        }
-
-        return Notification.Builder(this, CHANNEL_ID)
+        val healthAlert = AccessibilityHealthPolicy.evaluate(
+            AccessibilitySetup.status(this),
+            AccessibilityHealthStore(this).wasEverConnected
+        )
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("DictAI actif")
-            .setContentText(contentText)
             .setSmallIcon(R.drawable.ic_mic)
             .addAction(toggleAction)
             .setOngoing(true)
-            .build()
+
+        when (healthAlert) {
+            AccessibilityHealthAlert.RECONNECT_REQUIRED,
+            AccessibilityHealthAlert.REVOKED_AFTER_USE -> {
+                builder.setContentText(
+                    if (healthAlert == AccessibilityHealthAlert.RECONNECT_REQUIRED)
+                        "Insertion déconnectée par Android — touchez pour rétablir"
+                    else
+                        "Insertion désactivée — touchez pour réactiver"
+                )
+                val intent = accessibilityRepairIntent()
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 1, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+            AccessibilityHealthAlert.NONE -> {
+                val contentText = if (overlaySuppressed || manualHidden) {
+                    "Pastille masquée · appuyez pour réafficher"
+                } else {
+                    when (state) {
+                        State.MIC_UNARMED -> "Ouvre l'app pour activer le micro"
+                        State.RECORDING -> "Enregistrement..."
+                        State.PAUSING -> "Mise en pause…"
+                        State.PAUSED -> "Dictée en pause — appuyez pour reprendre"
+                        State.TRANSCRIBING -> "Transcription..."
+                        State.CANCELLING -> "Annulation de la dictée…"
+                        else -> "Appuie sur le bouton pour dicter"
+                    }
+                }
+                builder.setContentText(contentText)
+                val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 0, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+        }
+        return builder.build()
     }
 
     private fun refreshSuppressionAndNotify() {
@@ -1172,12 +1227,7 @@ class OverlayService : Service() {
                     } else if (!outText.isNullOrBlank()) {
                         activeNoteId?.let { notes.save(it, outText) }
                         Log.i(TAG, "event=dictation_publish stop_to_text_ms=${if (run.stoppedAtMs > 0) SystemClock.elapsedRealtime() - run.stoppedAtMs else -1}")
-                        val result = runCatching {
-                            InsertionDiagnostics.insert(this, outText, preserveImageClipboard)
-                        }.getOrElse {
-                            Log.w(TAG, "event=injection outcome=failure type=${it.javaClass.simpleName}")
-                            InjectionResult.Failed
-                        }
+                        val result = executeInsertion(outText, preserveImageClipboard)
                         if (result != InjectionResult.Failed) preserveImageClipboard = false
                         runCatching {
                             val diagnostic = PostprocessingDiagnostic.report(
@@ -4210,9 +4260,7 @@ class OverlayService : Service() {
         // Let focus return to the underlying app before resolving its text field.
         main.post {
             if (localEngineLifecycle.isDestroyed() || purpose != DictationPurpose.MESSAGE || state != State.TRANSCRIBING) return@post
-            val result = runCatching {
-                InsertionDiagnostics.insert(this, text, preserveImageClipboard)
-            }.getOrDefault(InjectionResult.Failed)
+            val result = executeInsertion(text, preserveImageClipboard)
             injectionFeedbackMessage(result)?.let(::toast)
             if (result != InjectionResult.Failed) {
                 preserveImageClipboard = false
@@ -4273,9 +4321,7 @@ class OverlayService : Service() {
                         activeRun != null || state != State.TRANSCRIBING) { noteInsertionGate.invalidate(); return@post }
                     val text = noteInsertionGate.consume(request, activeNoteId, rawTranscriptText())
                     if (text != null) {
-                        val result = runCatching {
-                            InsertionDiagnostics.insert(this, text, preserveImageClipboard)
-                        }.getOrDefault(InjectionResult.Failed)
+                        val result = executeInsertion(text, preserveImageClipboard)
                         if (result != InjectionResult.Failed) preserveImageClipboard = false
                         toast(injectionFeedbackMessage(result) ?: "Texte inséré. Votre note est conservée.")
                     }

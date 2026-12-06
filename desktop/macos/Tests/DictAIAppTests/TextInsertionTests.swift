@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import Testing
 @testable import DictAI
 
@@ -13,5 +14,13 @@ import Testing
             object: nil, userInfo: [NSWorkspace.applicationUserInfoKey: external])
         await Task.yield()
         #expect(delivery.targetName == external.localizedName)
+    }
+
+    @Test func staleAXErrorsTriggerImmediateReProbeWithoutStalling() {
+        #expect(TextInsertion.isStaleAXError(.invalidUIElement))
+        #expect(TextInsertion.isStaleAXError(.cannotComplete))
+        #expect(TextInsertion.isStaleAXError(.failure))
+        #expect(!TextInsertion.isStaleAXError(.success))
+        #expect(!TextInsertion.isStaleAXError(.attributeUnsupported))
     }
 }
