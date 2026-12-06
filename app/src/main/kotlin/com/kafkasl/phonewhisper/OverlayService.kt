@@ -185,9 +185,12 @@ class OverlayService : Service() {
         const val ACTION_OPEN_NOTES = "com.uhama.whisperpin.OPEN_NOTES"
         const val ACTION_ARM_MIC = "com.uhama.whisperpin.ARM_MIC"
         const val ACTION_THEME_CHANGED = "com.uhama.whisperpin.THEME_CHANGED"
+        const val ACTION_REFRESH_ACCESSIBILITY_STATUS = "com.kafkasl.phonewhisper.REFRESH_ACCESSIBILITY_STATUS"
         private const val DOUBLE_TAP_MS = 280L
         private const val RECORD_STOP_TIMEOUT_MS = 1_000L
         @Volatile var micArmed = false
+            private set
+        @Volatile var isRunning = false
             private set
     }
 
@@ -382,6 +385,7 @@ class OverlayService : Service() {
         micArmed = false
         createChannel()
         if (!startForegroundSpecialUse()) return
+        isRunning = true
         showButton()
         purpose = draftStore.purpose
         recoveredDraft = draftStore.load()
@@ -402,6 +406,9 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (isRunning && (intent?.action == ACTION_REFRESH_ACCESSIBILITY_STATUS || intent?.action == null)) {
+            updateNotif()
+        }
         if (intent?.action == ACTION_CAPTURE_RESULT) finishPendingImage()
         if (intent?.action == ACTION_THEME_CHANGED) refreshOverlayTheme()
         if (intent?.action == ACTION_EXPORT_CLOSED && state == State.PAUSED &&
@@ -469,7 +476,7 @@ class OverlayService : Service() {
         return if (settingsIntent.resolveActivity(packageManager) != null) {
             settingsIntent
         } else {
-            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
     }
 
@@ -514,7 +521,7 @@ class OverlayService : Service() {
                 )
                 val intent = accessibilityRepairIntent()
                 val pending = android.app.PendingIntent.getActivity(
-                    this, 0, intent,
+                    this, 1, intent,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
                 )
                 builder.setContentIntent(pending)
@@ -1110,12 +1117,7 @@ class OverlayService : Service() {
                     } else if (!outText.isNullOrBlank()) {
                         activeNoteId?.let { notes.save(it, outText) }
                         Log.i(TAG, "event=dictation_publish stop_to_text_ms=${if (run.stoppedAtMs > 0) SystemClock.elapsedRealtime() - run.stoppedAtMs else -1}")
-                        val result = runCatching {
-                            InsertionDiagnostics.insert(this, outText, preserveImageClipboard)
-                        }.getOrElse {
-                            Log.w(TAG, "event=injection outcome=failure type=${it.javaClass.simpleName}")
-                            InjectionResult.Failed
-                        }
+                        val result = executeInsertion(outText, preserveImageClipboard)
                         if (result != InjectionResult.Failed) preserveImageClipboard = false
                         runCatching {
                             val diagnostic = PostprocessingDiagnostic.report(
@@ -4111,9 +4113,7 @@ class OverlayService : Service() {
         // Let focus return to the underlying app before resolving its text field.
         main.post {
             if (localEngineLifecycle.isDestroyed() || purpose != DictationPurpose.MESSAGE || state != State.TRANSCRIBING) return@post
-            val result = runCatching {
-                InsertionDiagnostics.insert(this, text, preserveImageClipboard)
-            }.getOrDefault(InjectionResult.Failed)
+            val result = executeInsertion(text, preserveImageClipboard)
             injectionFeedbackMessage(result)?.let(::toast)
             if (result != InjectionResult.Failed) {
                 preserveImageClipboard = false
@@ -4174,9 +4174,7 @@ class OverlayService : Service() {
                         activeRun != null || state != State.TRANSCRIBING) { noteInsertionGate.invalidate(); return@post }
                     val text = noteInsertionGate.consume(request, activeNoteId, rawTranscriptText())
                     if (text != null) {
-                        val result = runCatching {
-                            InsertionDiagnostics.insert(this, text, preserveImageClipboard)
-                        }.getOrDefault(InjectionResult.Failed)
+                        val result = executeInsertion(text, preserveImageClipboard)
                         if (result != InjectionResult.Failed) preserveImageClipboard = false
                         toast(injectionFeedbackMessage(result) ?: "Texte inséré. Votre note est conservée.")
                     }
@@ -4564,6 +4562,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
         PreferenceSyncCoordinator.get(this).unobserveData(synchronizedData)
         invalidateNoteInsertion()
         resetVocabularyLearning()

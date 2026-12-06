@@ -14,7 +14,7 @@ if [[ -n "${DICTAI_SIGNING_IDENTITY:-}" ]]; then
   exit 0
 fi
 
-if [[ -n "${DICTAI_AVAILABLE_IDENTITIES:-}" ]]; then
+if [[ -n "${DICTAI_AVAILABLE_IDENTITIES+x}" ]]; then
   identities="$DICTAI_AVAILABLE_IDENTITIES"
 else
   identities="$(security find-identity -v -p codesigning 2>/dev/null || true)"

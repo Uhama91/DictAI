@@ -167,10 +167,16 @@ class OnboardingActivity : AppCompatActivity() {
             "En haut de la fiche de l'app, désactivez « Interrompre l'activité si l'app n'est pas utilisée » (sinon HyperOS retire les permissions).",
             { null }, "Ouvrir la fiche", { openAppDetails() }, visible = { isXiaomi() }, required = false),
 
-        Step("battery", "3. Batterie sans restriction", "Pour que le système ne tue pas la pastille en arrière-plan.",
+        Step("battery", if (isXiaomi()) "3. Batterie sans restriction" else "Batterie sans restriction",
+            "Pour que le système ne tue pas la pastille en arrière-plan.",
             { isIgnoringBattery() }, "Autoriser",
-            { runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
-                .onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }, required = false),
+            {
+                runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+                    .onFailure {
+                        runCatching { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
+                            .onFailure { openAppDetails() }
+                    }
+            }, required = false),
 
         Step("autostart", "4. Démarrage automatique + verrouillage",
             "Activez DictAI dans la liste de démarrage automatique et verrouillez l'app dans les applications récentes.",

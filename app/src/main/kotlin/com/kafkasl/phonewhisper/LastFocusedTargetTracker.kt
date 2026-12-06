@@ -6,7 +6,8 @@ internal class LastFocusedTargetTracker<T : Any>(
     private val ownPackageName: String,
     private val ttlMs: Long = 30_000L,
     private val nowMs: () -> Long = SystemClock::elapsedRealtime,
-    private val onEvict: (T) -> Unit = {}
+    private val onEvict: (T) -> Unit = {},
+    private val cloneTarget: (T) -> T = { it },
 ) {
     private data class StoredTarget<T>(
         val packageName: String,
@@ -51,11 +52,12 @@ internal class LastFocusedTargetTracker<T : Any>(
         }
         if (!activeExternalPackage.isNullOrBlank() &&
             activeExternalPackage != ownPackageName &&
+            !isImePackage(activeExternalPackage) &&
             activeExternalPackage != currentStored.packageName
         ) {
             return null
         }
-        return currentStored.target
+        return runCatching { cloneTarget(currentStored.target) }.getOrNull()
     }
 
     @Synchronized

@@ -13,21 +13,14 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     internal var lastInsertionIssue: String? = null
         private set
 
-    private val targetTracker = LastFocusedTargetTracker<AccessibilityNodeInfo>(
-        ownPackageName = "", // Will be dynamically populated via lazy property or getter
-        onEvict = { node ->
-            runCatching { node.recycle() }
-        }
-    )
-
-    private val ownPkg: String
-        get() = packageName
-
     private val resolvedTargetTracker by lazy {
         LastFocusedTargetTracker<AccessibilityNodeInfo>(
             ownPackageName = packageName,
             onEvict = { node ->
                 runCatching { node.recycle() }
+            },
+            cloneTarget = { node ->
+                AccessibilityNodeInfo.obtain(node)
             }
         )
     }
@@ -40,12 +33,27 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
 
     override fun onServiceConnected() {
         connected = this
-        AccessibilityHealthStore(this).markConnected()
         InjectionGateway.register(this)
         try {
-            startForegroundService(Intent(this, OverlayService::class.java))
-        } catch (e: Exception) {
-            if (BuildConfig.DEBUG) Log.w(TAG, "overlay start from accessibility refused: ${e.javaClass.simpleName}")
+            AccessibilityHealthStore(this).markConnected()
+            if (OverlayService.isRunning) {
+                runCatching {
+                    startService(
+                        Intent(this, OverlayService::class.java)
+                            .setAction(OverlayService.ACTION_REFRESH_ACCESSIBILITY_STATUS)
+                    )
+                }.onFailure { e ->
+                    if (BuildConfig.DEBUG) Log.w(TAG, "overlay refresh from accessibility failed: ${e.javaClass.simpleName}")
+                }
+            } else {
+                runCatching {
+                    startForegroundService(Intent(this, OverlayService::class.java))
+                }.onFailure { e ->
+                    if (BuildConfig.DEBUG) Log.w(TAG, "overlay start from accessibility refused: ${e.javaClass.simpleName}")
+                }
+            }
+        } catch (t: Throwable) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "onServiceConnected error", t)
         }
     }
 
@@ -93,46 +101,56 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     }
 
     private fun clearConnection() {
+        val wasActive = (connected === this || InjectionGateway.current() === this)
         if (connected === this) connected = null
-        AccessibilityHealthStore(this).recordDisconnect()
+        if (wasActive) AccessibilityHealthStore(this).recordDisconnect()
         InjectionGateway.unregister(this)
         resolvedTargetTracker.clear()
+        if (wasActive && OverlayService.isRunning) {
+            runCatching {
+                startService(
+                    Intent(this, OverlayService::class.java)
+                        .setAction(OverlayService.ACTION_REFRESH_ACCESSIBILITY_STATUS)
+                )
+            }
+        }
     }
 
     override fun inject(text: String): InjectionResult {
         lastInsertionIssue = "Aucun champ accessible. Touchez le champ de l’application avant de dicter."
         return try {
             val candidates = findInjectionCandidates()
-            val activeExternalPackage = try {
-                val root = rootInActiveWindow
-                try {
-                    root?.packageName?.toString()
-                } finally {
-                    root?.recycle()
-                }
-            } catch (_: Throwable) {
-                null
-            }
-
-            val rememberedNode = resolvedTargetTracker.current(activeExternalPackage)
-            val rememberedClone = rememberedNode?.let { node ->
-                if (node.refresh() && !SensitiveInputPolicy.isSensitive(node.isPassword, node.inputType)) {
-                    AccessibilityNodeInfo.obtain(node)
-                } else {
-                    null
-                }
-            }
-
-            val selectedTargetNode = selectBestInsertionCandidate(
-                liveCandidates = candidates,
-                rememberedCandidate = rememberedClone,
-                isFocused = { it.isFocused },
-                isKnownEditable = { it.isEditable },
-                isKnownFallback = ::isKnownFallbackTarget,
-            )
-
+            var rememberedClone: AccessibilityNodeInfo? = null
             var preparedTarget: PreparedTarget? = null
             try {
+                val activeExternalPackage = try {
+                    val root = rootInActiveWindow
+                    try {
+                        root?.packageName?.toString()
+                    } finally {
+                        root?.let { runCatching { it.recycle() } }
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+
+                val rawClone = resolvedTargetTracker.current(activeExternalPackage)
+                if (rawClone != null) {
+                    rememberedClone = rawClone
+                    if (!rawClone.refresh() || SensitiveInputPolicy.isSensitive(rawClone.isPassword, rawClone.inputType)) {
+                        rememberedClone = null
+                        runCatching { rawClone.recycle() }
+                    }
+                }
+
+                val selectedTargetNode = selectBestInsertionCandidate(
+                    liveCandidates = candidates,
+                    rememberedCandidate = rememberedClone,
+                    isFocused = { it.isFocused },
+                    isKnownEditable = { it.isEditable },
+                    isKnownFallback = ::isKnownFallbackTarget,
+                )
+
                 orchestrateInjection(
                     directInsert = {
                         preparedTarget = selectedTargetNode?.let { node ->
@@ -177,26 +195,36 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
 
     private fun findInjectionCandidates(): List<AccessibilityNodeInfo> {
         val candidates = mutableListOf<AccessibilityNodeInfo>()
-
-        rootInActiveWindow?.let { root ->
-            if (BuildConfig.DEBUG) Log.i(TAG, "Active root: package=${root.packageName} class=${root.className}")
-            collectInjectionCandidates(root, candidates)
-            root.recycle()
-        }
-
-        windows
-            ?.filter { it.isActive || it.isFocused }
-            ?.forEach { window ->
-                val root = window.root ?: return@forEach
-                if (BuildConfig.DEBUG) Log.i(
-                    TAG,
-                    "Window root: type=${window.type} active=${window.isActive} focused=${window.isFocused} package=${root.packageName} class=${root.className}"
-                )
-                collectInjectionCandidates(root, candidates)
-                root.recycle()
+        try {
+            rootInActiveWindow?.let { root ->
+                try {
+                    if (BuildConfig.DEBUG) Log.i(TAG, "Active root: package=${root.packageName} class=${root.className}")
+                    collectInjectionCandidates(root, candidates)
+                } finally {
+                    runCatching { root.recycle() }
+                }
             }
 
-        return candidates.sortedByDescending(::candidateScore)
+            windows
+                ?.filter { it.isActive || it.isFocused }
+                ?.forEach { window ->
+                    val root = window.root ?: return@forEach
+                    try {
+                        if (BuildConfig.DEBUG) Log.i(
+                            TAG,
+                            "Window root: type=${window.type} active=${window.isActive} focused=${window.isFocused} package=${root.packageName} class=${root.className}"
+                        )
+                        collectInjectionCandidates(root, candidates)
+                    } finally {
+                        runCatching { root.recycle() }
+                    }
+                }
+
+            return candidates.sortedByDescending(::candidateScore)
+        } catch (t: Throwable) {
+            candidates.forEach { runCatching { it.recycle() } }
+            throw t
+        }
     }
 
     private fun collectInjectionCandidates(
@@ -222,7 +250,7 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
             try {
                 collectPotentialTargets(child, out)
             } finally {
-                child.recycle()
+                runCatching { child.recycle() }
             }
         }
     }

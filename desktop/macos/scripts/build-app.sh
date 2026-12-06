@@ -23,6 +23,8 @@ cp ../../LICENSE ../../NOTICE "$destination/Contents/Resources/"
 signing_identity=$("$PWD/scripts/resolve-signing-identity.sh")
 if [[ "$signing_identity" == "-" ]]; then
   echo "⚠️ AVERTISSEMENT : Signature ad-hoc (-) utilisée. Pour préserver l'accessibilité macOS (TCC) entre les builds, exécutez ./scripts/setup-local-signing.sh" >&2
+else
+  echo "🔏 Identité de signature macOS retenue : $signing_identity" >&2
 fi
 codesign --force --sign "$signing_identity" --options runtime --entitlements Resources/Entitlements.plist "$destination"
 codesign --verify --deep --strict "$destination"

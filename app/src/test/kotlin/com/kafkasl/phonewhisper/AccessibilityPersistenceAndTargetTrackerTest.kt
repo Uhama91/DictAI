@@ -55,6 +55,43 @@ class AccessibilityPersistenceAndTargetTrackerTest {
         assertNull(tracker.current(activeExternalPackage = "com.openai.chatgpt"))
     }
 
+    @Test fun `tracker preserves remembered target across IME active packages and clones under lock`() {
+        var clock = 1_000L
+        val clones = mutableListOf<String>()
+        lateinit var tracker: LastFocusedTargetTracker<String>
+        tracker = LastFocusedTargetTracker<String>(
+            ownPackageName = "com.uhama.whisperpin",
+            ttlMs = 30_000L,
+            nowMs = { clock },
+            cloneTarget = { target ->
+                assertTrue("cloneTarget must execute inside synchronized lock", Thread.holdsLock(tracker))
+                val cloned = "$target-clone-${clones.size + 1}"
+                clones += cloned
+                cloned
+            },
+        )
+
+        tracker.record(packageName = "com.whatsapp", target = "node-wa", isSensitive = false)
+
+        // Switching to or probing while an IME is the active window package must NOT discard the external target.
+        tracker.onWindowPackageChanged("com.google.android.inputmethod.latin")
+        assertEquals("node-wa-clone-1", tracker.current(activeExternalPackage = "com.google.android.inputmethod.latin"))
+        assertEquals("node-wa-clone-2", tracker.current(activeExternalPackage = "com.android.inputmethod.gboard"))
+
+        // Unrelated non-IME external app still rejects in current().
+        assertNull(tracker.current(activeExternalPackage = "com.android.chrome"))
+        assertEquals(2, clones.size)
+    }
+
+    @Test fun `tracker returns null cleanly if cloneTarget throws on dead node`() {
+        val tracker = LastFocusedTargetTracker<String>(
+            ownPackageName = "com.uhama.whisperpin",
+            cloneTarget = { throw IllegalStateException("node already recycled") },
+        )
+        tracker.record(packageName = "com.whatsapp", target = "dead-node", isSensitive = false)
+        assertNull(tracker.current(activeExternalPackage = "com.whatsapp"))
+    }
+
     @Test fun `selectBestInsertionCandidate falls back to refreshed remembered target when live focus vanishes`() {
         val chosen = selectBestInsertionCandidate(
             liveCandidates = listOf("non-editable-root"),
