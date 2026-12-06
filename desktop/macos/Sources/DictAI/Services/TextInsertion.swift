@@ -82,7 +82,9 @@ import DictAICore
         guard let target, let application, !application.isTerminated else { throw DataError.invalid("Sélectionnez un champ dans l’application souhaitée, puis choisissez Insérer le texte. Le brouillon est conservé.") }
         let usesNativePaste = nativePaste
         try require(available, "Sélectionnez d’abord un champ dans une autre application, puis appuyez sur Option.")
-        if let original { try require(attribute(target, kAXValueAttribute) as? String == original, "Le champ d’origine a été modifié. Utilisez Copier pour conserver ses changements.") }
+        if let original, let current = attribute(target, kAXValueAttribute) as? String {
+            try require(current == original, "Le champ d’origine a été modifié. Utilisez Copier pour conserver ses changements.")
+        }
         application.activate(options: [.activateAllWindows])
         for _ in 0..<20 {
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier { break }
@@ -113,6 +115,7 @@ import DictAICore
                 isSecure = role == "AXSecureTextField" || subrole == kAXSecureTextFieldSubrole
             }
             if InsertionTargetRecovery.shouldRetryStaleCapture(alreadyRetried: false, externalAppFrontmost: externalFrontmost, targetStillFocused: targetFocused), !isSecure {
+                self.application = application
                 self.target = nil; self.original = nil; self.range = nil; self.nativePaste = false
                 captureField()
                 if let refreshedTarget = self.target {
