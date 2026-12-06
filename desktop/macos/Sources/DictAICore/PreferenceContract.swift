@@ -1,25 +1,57 @@
 import Foundation
 
 public enum PreferenceContract {
+    private static let booleanKeys: Set<String> = ["trailing_space", "show_transcript", "light_text_cleanup"]
     private static let values: [String: Set<String>] = [
         "dictation_language": ["fr", "en"], "number_style": ["DIGITS", "WORDS", "UNCHANGED"],
         "theme_mode": ["system", "light", "dark"], "formatting_engine": ["off", "cloud"],
         "cloud_cleanup_model": ["mistral-small-3-2", "gpt-5-4-nano", "gemini-3-1-flash-lite", "deepseek-v4-flash-0731", "qwen3-5-flash-02-23"],
         "trailing_space": ["true", "false"], "show_transcript": ["true", "false"], "light_text_cleanup": ["true", "false"]
     ]
+    private static let prefNameRegex = try! NSRegularExpression(pattern: #"^[a-z][a-z0-9_]{0,63}\z"#)
+    private static let vocabKeyRegex = try! NSRegularExpression(pattern: #"^vocab:([0-9a-f]{64})(?::duplicate:([0-9a-f]{64}):(0|[1-9][0-9]{0,3}))?$"#)
+
     public static func validate(key: String, value: String?) throws {
+        try validate(key: key, value: value, allowForwardCompatPrefs: false)
+    }
+
+    public static func isForbiddenSecretKey(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        let forbidden = ["key", "token", "secret", "password", "credential", "auth", "cookie", "session"]
+        return forbidden.contains(where: { lower.contains($0) })
+    }
+
+    public static func validateIncoming(key: String, value: String?) throws {
+        try validate(key: key, value: value, allowForwardCompatPrefs: true)
+    }
+
+    private static func validate(key: String, value: String?, allowForwardCompatPrefs: Bool) throws {
         if key.hasPrefix("pref:") {
             let name = String(key.dropFirst(5))
+            if allowForwardCompatPrefs {
+                try require(prefNameRegex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil, "Nom de préférence distant invalide.")
+                try require(!isForbiddenSecretKey(name), "Préférence secrète non autorisée en synchronisation.")
+            }
             if name == "selected_format" {
                 if let value { try require(["cleanup", "corrected", "list", "email"].contains(value) || isUUID(value), "Format sélectionné invalide.") }
+            } else if let allowed = values[name] {
+                if let value {
+                    if !allowForwardCompatPrefs || booleanKeys.contains(name) {
+                        try require(allowed.contains(value), "Valeur de préférence incompatible avec Android.")
+                    } else {
+                        try require(!value.isEmpty && value.utf16.count <= 256, "Valeur de préférence distante invalide.")
+                        try require(!value.unicodeScalars.contains(where: { $0.value < 32 }), "Caractère de contrôle interdit dans la préférence.")
+                    }
+                }
             } else {
-                guard let allowed = values[name] else { throw DataError.invalid("Préférence non prise en charge par Android.") }
-                if let value { try require(allowed.contains(value), "Valeur de préférence incompatible avec Android.") }
+                guard allowForwardCompatPrefs else { throw DataError.invalid("Préférence non prise en charge par Android.") }
+                if let value {
+                    try require(value.utf16.count <= 256, "Valeur de préférence distante trop volumineuse.")
+                    try require(!value.unicodeScalars.contains(where: { $0.value < 32 }), "Caractère de contrôle interdit dans la préférence.")
+                }
             }
         } else if key.hasPrefix("vocab:") {
-            let pattern = #"^vocab:([0-9a-f]{64})(?::duplicate:([0-9a-f]{64}):(0|[1-9][0-9]{0,3}))?$"#
-            let regex = try NSRegularExpression(pattern: pattern)
-            guard let match = regex.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) else { throw DataError.invalid("Identifiant de vocabulaire invalide.") }
+            guard let match = vocabKeyRegex.firstMatch(in: key, range: NSRange(key.startIndex..., in: key)) else { throw DataError.invalid("Identifiant de vocabulaire invalide.") }
             if let value {
                 try require(!value.isEmpty && value == value.trimmingCharacters(in: .whitespacesAndNewlines) && !value.contains("\n") && !value.contains("\r"), "Entrée de vocabulaire invalide.")
                 let hash = (key as NSString).substring(with: match.range(at: 1))
@@ -38,28 +70,6 @@ public enum PreferenceContract {
                 try require(value == "{\"name\":\(Wire.quote(name)),\"instructions\":\(Wire.quote(instructions))}", "Encodage de format incompatible avec Android.")
             }
         } else { throw DataError.invalid("Clé de synchronisation inconnue.") }
-    }
-
-    public static func isForbiddenSecretKey(_ name: String) -> Bool {
-        let lower = name.lowercased()
-        let forbidden = ["key", "token", "secret", "password", "credential", "auth", "cookie", "session"]
-        return forbidden.contains(where: { lower.contains($0) })
-    }
-
-    public static func validateIncoming(key: String, value: String?) throws {
-        if key.hasPrefix("pref:") {
-            let name = String(key.dropFirst(5))
-            let pattern = #"^[a-z][a-z0-9_]{0,63}\z"#
-            let regex = try NSRegularExpression(pattern: pattern)
-            try require(regex.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil, "Nom de préférence distant invalide.")
-            try require(!isForbiddenSecretKey(name), "Préférence secrète non autorisée en synchronisation.")
-            if let value {
-                try require(value.utf16.count <= 256, "Valeur de préférence distante trop volumineuse.")
-                try require(!value.unicodeScalars.contains(where: { $0.value < 32 }), "Caractère de contrôle interdit dans la préférence.")
-            }
-        } else {
-            try validate(key: key, value: value)
-        }
     }
 }
 

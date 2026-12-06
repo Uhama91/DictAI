@@ -108,4 +108,34 @@ struct MultiDeviceSyncForwardCompatibilityTests {
         #expect(store.error == nil)
         #expect(store.preference("theme_mode", default: "system") == "dark")
     }
+
+    @Test func inboundValidationSymmetryEnforcesStrictBooleansAndSelectedFormatWhileAllowingFutureEnums() throws {
+        // Strict booleans & selected_format must be rejected inbound
+        #expect(throws: (any Error).self) {
+            try PreferenceContract.validateIncoming(key: "pref:trailing_space", value: "yes")
+        }
+        #expect(throws: (any Error).self) {
+            try PreferenceContract.validateIncoming(key: "pref:show_transcript", value: "1")
+        }
+        #expect(throws: (any Error).self) {
+            try PreferenceContract.validateIncoming(key: "pref:selected_format", value: "not-a-uuid")
+        }
+        #expect(throws: (any Error).self) {
+            try PreferenceContract.validateIncoming(key: "pref:theme_mode", value: "")
+        }
+
+        // Future enum values on known enum keys must be accepted inbound, rejected outbound
+        for (key, value) in [
+            ("pref:theme_mode", "high_contrast"),
+            ("pref:dictation_language", "es"),
+            ("pref:number_style", "ROMAN"),
+            ("pref:cloud_cleanup_model", "lfm3-future-model"),
+            ("pref:formatting_engine", "local"),
+        ] {
+            try PreferenceContract.validateIncoming(key: key, value: value)
+            #expect(throws: (any Error).self) {
+                try PreferenceContract.validate(key: key, value: value)
+            }
+        }
+    }
 }

@@ -8,6 +8,7 @@ import androidx.work.*
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.IOException
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
@@ -279,7 +280,9 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
         if (Looper.myLooper() == Looper.getMainLooper()) return block()
         val task = FutureTask(block)
         main.post(task)
-        return try { task.get(30, TimeUnit.SECONDS) } catch (e: Exception) { task.cancel(false); throw e }
+        return try { task.get(30, TimeUnit.SECONDS) }
+        catch (e: ExecutionException) { task.cancel(false); throw (e.cause ?: e) }
+        catch (e: Exception) { task.cancel(false); throw e }
     }
     private class AccountChanged : IOException("Account changed")
     companion object {

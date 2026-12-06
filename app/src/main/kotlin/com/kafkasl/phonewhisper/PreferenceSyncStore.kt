@@ -41,7 +41,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         applyingDocument?.let { return it }
         val before = current()
         val document = content.recordDeletions(before, before.record(snapshot(before), actor))
-        validateDocument(document, allowForwardCompatPrefs = true)
+        validateLocalAgainstBaseline(document, before)
         persistCurrent(document)
         return document
     }
@@ -63,7 +63,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         check(applyingDocument == null && !journal.contains("pending")) { "Synchronization recovery is required" }
         val before = readCurrent()
         val local = content.recordDeletions(before, before.record(snapshot(before), actor))
-        validateDocument(local, allowForwardCompatPrefs = false)
+        validateLocalAgainstBaseline(local, before)
         documents.forEach { validateDocument(it, allowForwardCompatPrefs = true) }
         val merged = documents.fold(local) { accumulated, document -> accumulated.merge(document) }
         return content.preserveConflicts(local, documents, merged, actor).also { validateDocument(it, allowForwardCompatPrefs = true) }
@@ -73,7 +73,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         check(applyingDocument == null) { "Synchronization apply is already in progress" }
         val before = current()
         val local = content.recordDeletions(before, before.record(snapshot(before), actor))
-        validateDocument(local, allowForwardCompatPrefs = false)
+        validateLocalAgainstBaseline(local, before)
         documents.forEach { validateDocument(it, allowForwardCompatPrefs = true) }
         val ordinaryMerge = documents.fold(local) { accumulated, document -> accumulated.merge(document) }
         val merged = content.preserveConflicts(local, documents, ordinaryMerge, actor)
@@ -95,8 +95,14 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
 
     private fun persistCurrent(document: SyncDocument) {
         val encoded = document.toJson()
+        val existingBaselines = readBaselines()
+        val prunedBaselines = existingBaselines.filterKeys { key ->
+            val value = document.entries[key]?.value
+            value != null && !isValidPrefEntry(key, value, allowForwardCompatPrefs = false)
+        }
         val editor = journal.edit()
         if (journal.getString("current", null) != encoded) editor.putString("current", encoded)
+        if (prunedBaselines != existingBaselines) writeBaselines(editor, prunedBaselines)
         // A failed commit can leave this exact document in memory. Always verify durability
         // before handing it to the network, even when no fields need to be rewritten.
         check(editor.commit()) { "Synchronization changes were not saved" }
@@ -115,8 +121,10 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         check(journal.edit().putString("pending", recoveryJson).commit()) { "Pending synchronization was not saved" }
         applyingDocument = pending
         try {
-            applyDocument(pending)
-            if (!journal.edit().putString("current", recoveryJson).remove("pending").commit()) {
+            val nextBaselines = applyDocument(pending)
+            val receiptEditor = journal.edit().putString("current", recoveryJson).remove("pending")
+            writeBaselines(receiptEditor, nextBaselines)
+            if (!receiptEditor.commit()) {
                 // A failed receipt may already remove pending from Android's memory map.
                 // Restore the baseline and WAL there as well as retrying disk, so stale UI
                 // autosave is compared with the unseen import before any upload is captured.
@@ -134,39 +142,35 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         for (key in scalarKeys) if (stored.containsKey(key)) {
             val value = stored[key]
             require(if (key in booleanKeys) value is Boolean else value is String) { "Invalid local synchronization preference" }
-            val wireName = "pref:$key"
-            require(SyncPreferenceContract.isValidPrefName(wireName.removePrefix("pref:"))) { "Invalid local synchronization preference name" }
+            require(SyncPreferenceContract.isValidPrefName(key)) { "Invalid local synchronization preference name" }
             val strVal = value.toString()
             require(SyncPreferenceContract.isValidRemotePrefValue(strVal)) { "Invalid local synchronization preference value" }
-            put(wireName, strVal)
+            put("pref:$key", strVal)
         }
-        if (stored.containsKey("formatting_engine") || stored.containsKey("cloud_cleanup_enabled")) {
-            val requested = stored["formatting_engine"]
-            val legacyEnabled = stored["cloud_cleanup_enabled"]
-            require(requested == null || requested is String) { "Invalid local formatting engine" }
-            require(legacyEnabled == null || legacyEnabled is Boolean) { "Invalid local formatting engine" }
-            require(requested == null || SyncPreferenceContract.isAllowedLocalFormattingEngine(requested)) { "Invalid local formatting engine" }
-            val engineValue = when {
-                requested == "cloud" -> "cloud"
-                requested == "off" || requested == "local" -> "off"
-                legacyEnabled == true -> "cloud"
-                else -> "off"
-            }
+        localFormattingEngine(stored)?.let { engineValue ->
             require(SyncPreferenceContract.isValidRemotePrefValue(engineValue)) { "Invalid local formatting engine value" }
             put("pref:formatting_engine", engineValue)
         }
-        // Preserve any existing forward-compatible or unsupported enum preference keys from before so an older local device never treats them as deleted or overwrites them.
+        val baselines = readBaselines()
+        // Preserve forward-compatible or unsupported enum entries from before unless the user
+        // explicitly changed that known enum locally since the last remote merge.
         for ((k, entry) in before.entries) {
-            if (k.startsWith("pref:") && entry.value != null) {
-                val prefName = k.removePrefix("pref:")
-                val isUnsupportedOrForward = k !in synchronizedPreferences || (
-                    prefName == "cloud_cleanup_model" && entry.value !in CloudModelCatalog.all.map { it.preferenceValue }
-                ) || (
-                    prefName == "formatting_engine" && entry.value !in setOf("cloud", "off")
-                )
-                if (isUnsupportedOrForward && SyncPreferenceContract.isValidPrefName(prefName)) {
-                    put(k, entry.value!!)
+            val remoteValue = entry.value ?: continue
+            if (!k.startsWith("pref:")) continue
+            val prefName = k.removePrefix("pref:")
+            if (!SyncPreferenceContract.isValidPrefName(prefName)) continue
+            val enumAllowlist = knownEnumAllowlists[prefName]
+            if (k !in synchronizedPreferences) {
+                put(k, remoteValue)
+            } else if (enumAllowlist != null && remoteValue !in enumAllowlist) {
+                val currentLocal = currentLocalBaseline(prefName, stored)
+                val recordedBaseline = baselines[k]
+                val unchangedLocally = if (recordedBaseline != null) {
+                    currentLocal == recordedBaseline
+                } else {
+                    currentLocal == PreservedBaseline.Unset
                 }
+                if (unchangedLocally) put(k, remoteValue)
             }
         }
         if (stored.containsKey("vocab_raw")) {
@@ -214,30 +218,40 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         }
     }
 
+    private fun validateLocalAgainstBaseline(local: SyncDocument, before: SyncDocument) {
+        validateDocument(local, allowForwardCompatPrefs = true)
+        local.entries.forEach { (key, entry) ->
+            if (key.startsWith("pref:") && !isValidPrefEntry(key, entry.value, allowForwardCompatPrefs = false)) {
+                val previous = before.entries[key]
+                require(before.entries.containsKey(key) && previous?.value == entry.value) {
+                    "Forward-compatible preferences cannot be fabricated locally: $key"
+                }
+            }
+        }
+    }
+
+    private fun isValidPrefEntry(key: String, value: String?, allowForwardCompatPrefs: Boolean): Boolean {
+        val prefName = key.removePrefix("pref:")
+        if (!SyncPreferenceContract.isValidPrefName(prefName)) return false
+        if (value == null) return key in synchronizedPreferences || allowForwardCompatPrefs
+        if (!SyncPreferenceContract.isValidRemotePrefValue(value)) return false
+        if (key !in synchronizedPreferences) return allowForwardCompatPrefs
+        val enumAllowlist = knownEnumAllowlists[prefName]
+        return when {
+            enumAllowlist != null -> value in enumAllowlist || (allowForwardCompatPrefs && value.isNotEmpty())
+            key == "pref:selected_format" -> value in builtins || isFormatId(value)
+            else -> value == "true" || value == "false"
+        }
+    }
+
     private fun validateDocument(document: SyncDocument, allowForwardCompatPrefs: Boolean) {
         // Enforce parser envelope/size/stamp constraints even for documents constructed in memory.
         SyncDocument.fromJson(document.toJson())
         document.entries.forEach { (key, entry) ->
             when {
                 key.startsWith("pref:") -> {
-                    val prefName = key.removePrefix("pref:")
-                    require(SyncPreferenceContract.isValidPrefName(prefName)) { "Invalid synchronized preference name: $prefName" }
-                    entry.value?.let { value ->
-                        require(SyncPreferenceContract.isValidRemotePrefValue(value)) { "Invalid synchronized preference value" }
-                        if (key in synchronizedPreferences) {
-                            val valid = when (key) {
-                                "pref:dictation_language" -> value in setOf("fr", "en")
-                                "pref:number_style" -> value in NumberStyle.entries.map { it.name }
-                                "pref:theme_mode" -> value in ThemeMode.entries.map { it.preferenceValue }
-                                "pref:formatting_engine" -> value in setOf("cloud", "off", "local")
-                                "pref:cloud_cleanup_model" -> value in CloudModelCatalog.all.map { it.preferenceValue } || allowForwardCompatPrefs
-                                "pref:selected_format" -> value in builtins || isFormatId(value)
-                                else -> value == "true" || value == "false"
-                            }
-                            require(valid) { "Invalid synchronized preference value for $key" }
-                        } else {
-                            require(allowForwardCompatPrefs) { "Forward-compatible preferences are not allowed here" }
-                        }
+                    require(isValidPrefEntry(key, entry.value, allowForwardCompatPrefs)) {
+                        "Invalid synchronized preference entry: $key"
                     }
                 }
                 SyncVocabulary.isKey(key) -> entry.value?.let { value ->
@@ -269,13 +283,20 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         throw IllegalArgumentException("Invalid synchronized format")
     }
 
-    private fun applyDocument(document: SyncDocument) {
+    private fun applyDocument(document: SyncDocument): Map<String, PreservedBaseline> {
         val values = document.liveValues()
+        val nextBaselines = readBaselines().toMutableMap()
         val editor = preferences.edit()
         var changed = false
         for (key in scalarKeys) if (document.entries.containsKey("pref:$key")) {
             val value = values["pref:$key"]
             if (value != null && !SyncPreferenceContract.isValidRemotePrefValue(value)) continue
+            val enumAllowlist = knownEnumAllowlists[key]
+            if (value != null && enumAllowlist != null && value !in enumAllowlist) {
+                nextBaselines["pref:$key"] = currentLocalBaseline(key, preferences.all)
+                continue
+            }
+            if (enumAllowlist != null) nextBaselines.remove("pref:$key")
             val desired: Any? = if (key in booleanKeys) value?.toBooleanStrictOrNull() else value
             if (desired != null || value == null) {
                 if (preferences.all[key] != desired || desired == null && preferences.contains(key)) {
@@ -290,19 +311,23 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         }
         if (document.entries.containsKey("pref:formatting_engine")) {
             val engine = values["pref:formatting_engine"]
-            if (engine != null && engine in setOf("cloud", "off")) {
+            if (engine != null && engine in SUPPORTED_FORMATTING_ENGINES) {
+                nextBaselines.remove("pref:formatting_engine")
                 val enabled = engine == "cloud"
                 if (preferences.all["formatting_engine"] != engine || preferences.all["cloud_cleanup_enabled"] != enabled) {
                     changed = true
                     editor.putString("formatting_engine", engine).putBoolean("cloud_cleanup_enabled", enabled)
                 }
             } else if (engine == null) {
+                nextBaselines.remove("pref:formatting_engine")
                 if (preferences.contains("formatting_engine") || preferences.contains("cloud_cleanup_enabled")) {
                     changed = true
                     editor.remove("formatting_engine").remove("cloud_cleanup_enabled")
                 }
+            } else {
+                // Unsupported formatting_engine (e.g. "local"): keep local SharedPreferences untouched and record baseline.
+                nextBaselines["pref:formatting_engine"] = currentLocalBaseline("formatting_engine", preferences.all)
             }
-            // If engine is "local" (unknown to this older build), we do NOT apply it to SharedPreferences, preserving local setting while preserving remote journal!
         }
         if (document.entries.keys.any(SyncVocabulary::isKey)) {
             val desired = values.filterKeys(SyncVocabulary::isKey)
@@ -343,6 +368,69 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         val formatsAffected = document.entries.keys.any { it.startsWith("format:") || it == "pref:selected_format" }
         if (formatsChanged || formatsAffected) check(formatEditor.commit()) { "Synchronized custom formats were not saved" }
         content.apply(document)
+        return nextBaselines
+    }
+
+    private sealed interface PreservedBaseline {
+        data object Unset : PreservedBaseline
+        data class Value(val raw: String) : PreservedBaseline
+    }
+
+    private fun localFormattingEngine(stored: Map<String, *>): String? {
+        if (!stored.containsKey("formatting_engine") && !stored.containsKey("cloud_cleanup_enabled")) return null
+        val requested = stored["formatting_engine"]
+        val legacyEnabled = stored["cloud_cleanup_enabled"]
+        require(requested == null || requested is String) { "Invalid local formatting engine" }
+        require(legacyEnabled == null || legacyEnabled is Boolean) { "Invalid local formatting engine" }
+        require(requested == null || SyncPreferenceContract.isAllowedLocalFormattingEngine(requested)) { "Invalid local formatting engine" }
+        return when {
+            requested == "cloud" -> "cloud"
+            requested == "off" || requested == "local" -> "off"
+            legacyEnabled == true -> "cloud"
+            else -> "off"
+        }
+    }
+
+    private fun currentLocalBaseline(prefName: String, stored: Map<String, *>): PreservedBaseline {
+        val raw = if (prefName == "formatting_engine") {
+            localFormattingEngine(stored)
+        } else if (stored.containsKey(prefName)) {
+            val value = stored[prefName]
+            require(value is String) { "Invalid local synchronization preference" }
+            value
+        } else {
+            null
+        }
+        return raw?.let(PreservedBaseline::Value) ?: PreservedBaseline.Unset
+    }
+
+    private fun readBaselines(): Map<String, PreservedBaseline> {
+        val raw = journal.getString(PRESERVED_BASELINES_KEY, null) ?: return emptyMap()
+        return try {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    put(key, if (obj.isNull(key)) PreservedBaseline.Unset else PreservedBaseline.Value(obj.getString(key)))
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+    }
+
+    private fun writeBaselines(editor: SharedPreferences.Editor, baselines: Map<String, PreservedBaseline>) {
+        if (baselines.isEmpty()) {
+            editor.remove(PRESERVED_BASELINES_KEY)
+            return
+        }
+        val obj = JSONObject()
+        baselines.forEach { (key, value) ->
+            when (value) {
+                PreservedBaseline.Unset -> obj.put(key, JSONObject.NULL)
+                is PreservedBaseline.Value -> obj.put(key, value.raw)
+            }
+        }
+        editor.putString(PRESERVED_BASELINES_KEY, obj.toString())
     }
 
     private fun validateFormatFields(name: String, instructions: String) {
@@ -358,8 +446,21 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
 
     companion object {
         private val booleanKeys = setOf("trailing_space", "show_transcript", "light_text_cleanup")
+        private val SUPPORTED_DICTATION_LANGUAGES = setOf("fr", "en")
+        private val SUPPORTED_NUMBER_STYLES = NumberStyle.entries.map { it.name }.toSet()
+        private val SUPPORTED_THEME_MODES = ThemeMode.entries.map { it.preferenceValue }.toSet()
+        private val SUPPORTED_FORMATTING_ENGINES = setOf("cloud", "off")
+        private val SUPPORTED_CLOUD_MODELS = CloudModelCatalog.all.map { it.preferenceValue }.toSet()
+        private val knownEnumAllowlists = mapOf(
+            "dictation_language" to SUPPORTED_DICTATION_LANGUAGES,
+            "number_style" to SUPPORTED_NUMBER_STYLES,
+            "theme_mode" to SUPPORTED_THEME_MODES,
+            "formatting_engine" to SUPPORTED_FORMATTING_ENGINES,
+            "cloud_cleanup_model" to SUPPORTED_CLOUD_MODELS,
+        )
         private val scalarKeys = booleanKeys + setOf("dictation_language", "number_style", "theme_mode", "cloud_cleanup_model")
         private val synchronizedPreferences = scalarKeys.map { "pref:$it" }.toSet() + setOf("pref:formatting_engine", "pref:selected_format")
         private val builtins = setOf("cleanup", "corrected", "list", "email")
+        private const val PRESERVED_BASELINES_KEY = "preserved_baselines"
     }
 }

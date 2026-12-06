@@ -71,9 +71,8 @@ class AccountSyncActivity : AppCompatActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         card.addView(body(statusLabel(session != null), 14f))
-        val status = coordinator.status()
         val errorDetail = coordinator.lastErrorDetail()
-        if (status in setOf("data_error", "network_error", "reconnect", "login_error") && !errorDetail.isNullOrBlank()) {
+        if (!errorDetail.isNullOrBlank()) {
             val diagCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(10), dp(12), dp(10))

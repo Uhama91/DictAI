@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.SharedPreferences
 import java.io.IOException
 import java.util.UUID
+import java.util.concurrent.ExecutionException
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -54,6 +55,136 @@ class MultiDeviceSyncReliabilityTest {
         assertEquals("enabled", captured.liveValues()["pref:future_postprocess_flag"])
     }
 
+    @Test fun `sync 1 followed by sync 2 with preserved forward-compat prefs never fails with data_error`() {
+        val store = PreferenceSyncStore(tablet, account)
+        val sync1Remote = SyncDocument(emptyMap()).record(
+            mapOf(
+                "pref:future_flag" to "enabled",
+                "pref:cloud_cleanup_model" to "lfm3-future-model",
+                "pref:formatting_engine" to "local",
+                "pref:dictation_language" to "fr",
+            ),
+            phoneActor,
+        )
+
+        // Sync #1
+        val preview1 = store.previewRemote(listOf(sync1Remote))
+        assertEquals("enabled", preview1.liveValues()["pref:future_flag"])
+        val merged1 = store.mergeRemote(listOf(sync1Remote))
+        assertEquals("enabled", merged1.liveValues()["pref:future_flag"])
+        assertEquals("lfm3-future-model", merged1.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("local", merged1.liveValues()["pref:formatting_engine"])
+
+        // Sync #2 (remote adds a new vocabulary item while keeping the forward-compat prefs)
+        val sync2Remote = sync1Remote.record(
+            sync1Remote.liveValues() + (SyncVocabulary.entries("pad7 => Pad 7").keys.single() to "pad7 => Pad 7"),
+            phoneActor,
+        )
+        val preview2 = store.previewRemote(listOf(sync2Remote))
+        assertEquals("enabled", preview2.liveValues()["pref:future_flag"])
+        val merged2 = store.mergeRemote(listOf(sync2Remote))
+        assertEquals("pad7 => Pad 7", tablet.getSharedPreferences("whisperpin", Context.MODE_PRIVATE).getString("vocab_raw", null))
+        assertEquals("enabled", merged2.liveValues()["pref:future_flag"])
+        assertEquals("lfm3-future-model", merged2.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("local", merged2.liveValues()["pref:formatting_engine"])
+
+        val captured2 = store.captureLocal()
+        assertEquals("enabled", captured2.liveValues()["pref:future_flag"])
+        assertEquals("lfm3-future-model", captured2.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("local", captured2.liveValues()["pref:formatting_engine"])
+    }
+
+    @Test fun `unsupported remote cloud_cleanup_model leaves local setting untouched and local edit overrides cleanly`() {
+        val prefs = tablet.getSharedPreferences("whisperpin", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putString("cloud_cleanup_model", "gpt-5-4-nano")
+            .putString("formatting_engine", "cloud")
+            .putBoolean("cloud_cleanup_enabled", true)
+            .commit()
+
+        val store = PreferenceSyncStore(tablet, account)
+        val initialLocal = store.captureLocal()
+        val remote = initialLocal.record(
+            mapOf(
+                "pref:cloud_cleanup_model" to "lfm3-future-model",
+                "pref:formatting_engine" to "local",
+            ),
+            phoneActor,
+        )
+
+        val merged = store.mergeRemote(listOf(remote))
+        // Local SharedPreferences must NOT be clobbered by unsupported remote enums.
+        assertEquals("gpt-5-4-nano", prefs.getString("cloud_cleanup_model", null))
+        assertEquals("cloud", prefs.getString("formatting_engine", null))
+        // CRDT preserves remote values while local remains unchanged.
+        assertEquals("lfm3-future-model", merged.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("local", merged.liveValues()["pref:formatting_engine"])
+        assertEquals("lfm3-future-model", store.captureLocal().liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("local", store.captureLocal().liveValues()["pref:formatting_engine"])
+
+        // Once Pad 7 user explicitly edits local settings, captureLocal must emit the new local choices.
+        prefs.edit()
+            .putString("cloud_cleanup_model", "mistral-small-3-2")
+            .putString("formatting_engine", "off")
+            .putBoolean("cloud_cleanup_enabled", false)
+            .commit()
+
+        val afterLocalEdit = store.captureLocal()
+        assertEquals("mistral-small-3-2", afterLocalEdit.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("off", afterLocalEdit.liveValues()["pref:formatting_engine"])
+        // And subsequent sync preview/merge continues cleanly with the new local values.
+        val previewAfter = store.previewRemote(listOf(remote))
+        assertEquals("mistral-small-3-2", previewAfter.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("off", previewAfter.liveValues()["pref:formatting_engine"])
+    }
+
+    @Test fun `inbound validation enforces symmetric strict booleans and selected_format while allowing future enums`() {
+        val prefs = tablet.getSharedPreferences("whisperpin", Context.MODE_PRIVATE)
+        prefs.edit().putString("theme_mode", "dark").putString("dictation_language", "fr").commit()
+        val store = PreferenceSyncStore(tablet, account)
+
+        val badBool = SyncDocument().record(mapOf("pref:trailing_space" to "yes"), phoneActor)
+        assertThrows(IllegalArgumentException::class.java) { store.validateIncoming(listOf(badBool)) }
+
+        val badFormat = SyncDocument().record(mapOf("pref:selected_format" to "not-a-uuid"), phoneActor)
+        assertThrows(IllegalArgumentException::class.java) { store.validateIncoming(listOf(badFormat)) }
+
+        val emptyEnum = SyncDocument().record(mapOf("pref:theme_mode" to ""), phoneActor)
+        assertThrows(IllegalArgumentException::class.java) { store.validateIncoming(listOf(emptyEnum)) }
+
+        assertFalse(SyncPreferenceContract.isValidPrefName("foo\n"))
+        assertThrows(IllegalArgumentException::class.java) {
+            val trailingNewlineKey = SyncDocument().record(mapOf("pref:foo\n" to "true"), phoneActor)
+            store.validateIncoming(listOf(trailingNewlineKey))
+        }
+
+        val initial = store.captureLocal()
+        val futureEnums = initial.record(
+            mapOf(
+                "pref:theme_mode" to "high_contrast",
+                "pref:dictation_language" to "es",
+                "pref:number_style" to "ROMAN",
+                "pref:cloud_cleanup_model" to "lfm3-future-model",
+                "pref:formatting_engine" to "local",
+            ),
+            phoneActor,
+        )
+        store.validateIncoming(listOf(futureEnums))
+        val merged = store.mergeRemote(listOf(futureEnums))
+        assertEquals("high_contrast", merged.liveValues()["pref:theme_mode"])
+        assertEquals("dark", prefs.getString("theme_mode", null))
+        assertEquals("fr", prefs.getString("dictation_language", null))
+    }
+
+    @Test fun `freshly fabricated local invalid preferences cannot bypass baseline check`() {
+        tablet.getSharedPreferences("whisperpin", Context.MODE_PRIVATE)
+            .edit().putString("cloud_cleanup_model", "fabricated-unknown-model").commit()
+        val store = PreferenceSyncStore(tablet, account)
+        assertThrows(IllegalArgumentException::class.java) { store.captureLocal() }
+        assertThrows(IllegalArgumentException::class.java) { store.previewRemote(emptyList()) }
+        assertThrows(IllegalArgumentException::class.java) { store.mergeRemote(emptyList()) }
+    }
+
     @Test fun `secret-like preference keys remain strictly rejected even from remote replicas`() {
         val store = PreferenceSyncStore(tablet, account)
         val poisoned = SyncDocument().record(
@@ -69,9 +200,16 @@ class MultiDeviceSyncReliabilityTest {
         val httpMsg = SyncDiagnostic.formatError(SyncHttpException(401))
         assertTrue(httpMsg.contains("401"))
 
-        val ioMsg = SyncDiagnostic.formatError(IOException("Connection reset for Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig user@example.com"))
+        val ioMsg = SyncDiagnostic.formatError(IOException("Connection reset for Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig teacher+tag@example.com"))
         assertFalse("Diagnostic must never leak raw bearer tokens", ioMsg.contains("eyJhbGciOiJIUzI1NiJ9"))
-        assertFalse("Diagnostic must never leak emails", ioMsg.contains("user@example.com"))
+        assertFalse("Diagnostic must never leak plus-tagged emails", ioMsg.contains("teacher+tag@example.com"))
+
+        val unwrappedMsg = SyncDiagnostic.formatError(ExecutionException(IllegalArgumentException("bad schema")))
+        assertTrue("ExecutionException wrapping IllegalArgumentException must format as data error", unwrappedMsg.startsWith("Erreur de données:"))
+        assertFalse("Must not expose ExecutionException wrapper", unwrappedMsg.contains("ExecutionException"))
+
+        val longMsg = SyncDiagnostic.formatError(IOException("x".repeat(500)))
+        assertTrue("Diagnostic length must be bounded", longMsg.length <= 240)
 
         assertEquals(
             "Mode local · appuyer pour connecter",

@@ -1,6 +1,7 @@
 package com.kafkasl.phonewhisper
 
 internal object SyncPreferenceContract {
+    private val prefNameRegex = Regex("^[a-z][a-z0-9_]{0,63}\\z")
     private val forbiddenSubstrings = listOf(
         "key", "token", "secret", "password", "credential", "auth", "cookie", "session"
     )
@@ -11,7 +12,7 @@ internal object SyncPreferenceContract {
     }
 
     fun isValidPrefName(prefName: String): Boolean {
-        if (!Regex("^[a-z][a-z0-9_]{0,63}$").matches(prefName)) return false
+        if (!prefNameRegex.matches(prefName)) return false
         return !isForbiddenSecretKey(prefName)
     }
 

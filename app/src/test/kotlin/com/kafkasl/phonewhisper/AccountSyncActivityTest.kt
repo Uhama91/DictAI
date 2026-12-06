@@ -123,4 +123,21 @@ class AccountSyncActivityTest {
             controller.destroy()
         }
     }
+
+    @Test fun `account sync activity keeps diagnostic card visible during transient pending retry`() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("dictai_sync_status", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("status", "pending").putString("last_error_detail", "Erreur de données: bad").commit()
+
+        val controller = Robolectric.buildActivity(AccountSyncActivity::class.java).create().resume()
+        try {
+            val root = controller.get().findViewById<ViewGroup>(android.R.id.content)
+            val allTexts = texts(root)
+            assertTrue("Diagnostic detail should stay visible during pending retry", allTexts.any { it.contains("Erreur de données: bad") })
+            assertTrue("Copy diagnostic button should stay visible during pending retry", allTexts.any { it.contains("Copier le diagnostic") })
+        } finally {
+            prefs.edit().clear().commit()
+            controller.destroy()
+        }
+    }
 }
