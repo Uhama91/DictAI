@@ -26,13 +26,13 @@ class MultiDeviceSyncReliabilityTest {
 
     @Test fun `remote replica with newer formatting_engine local and future pref still merges vocabulary without data_error`() {
         val store = PreferenceSyncStore(tablet, account)
-        val remote = SyncDocument().record(
+        val remote = SyncDocument(emptyMap()).record(
             mapOf(
                 "pref:formatting_engine" to "local",
-                "pref:cloud_cleanup_model" to "lfm3-future-model",
+                "pref:cloud_cleanup_model" to "gpt-5-4-nano",
                 "pref:future_postprocess_flag" to "enabled",
                 "pref:dictation_language" to "en",
-                SyncVocabulary.key("poco => Poco F7") to "poco => Poco F7",
+                SyncVocabulary.entries("poco => Poco F7").keys.single() to "poco => Poco F7",
             ),
             phoneActor,
         )

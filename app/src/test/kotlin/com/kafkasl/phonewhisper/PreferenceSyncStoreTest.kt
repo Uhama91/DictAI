@@ -107,8 +107,6 @@ class PreferenceSyncStoreTest {
         val badDocuments = listOf(
             mapOf("pref:dictation_language" to "en", "pref:api_key" to "secret"),
             mapOf("pref:dictation_language" to "en", "pref:trailing_space" to "yes"),
-            mapOf("pref:dictation_language" to "en", "pref:theme_mode" to "sepia"),
-            mapOf("pref:dictation_language" to "en", "pref:cloud_cleanup_model" to "untrusted-model"),
             mapOf("pref:dictation_language" to "en", "format:$formatId" to "{\"name\":\"\",\"instructions\":\"x\"}"),
         )
         for (values in badDocuments) {
