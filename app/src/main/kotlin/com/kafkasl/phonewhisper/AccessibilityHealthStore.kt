@@ -18,7 +18,16 @@ internal class AccessibilityHealthStore(context: Context) {
         lastConnectedAtMs = nowMs
     }
 
-    fun recordDisconnect() {
-        // Optional tracking if needed by policy
+    fun recordDisconnect(nowMs: Long = System.currentTimeMillis()) {
+        disconnectCount = disconnectCount + 1
+        lastDisconnectedAtMs = nowMs
     }
+
+    var disconnectCount: Int
+        get() = prefs.getInt("disconnect_count", 0)
+        set(value) = prefs.edit().putInt("disconnect_count", value).apply()
+
+    var lastDisconnectedAtMs: Long
+        get() = prefs.getLong("last_disconnected_at_ms", 0L)
+        set(value) = prefs.edit().putLong("last_disconnected_at_ms", value).apply()
 }

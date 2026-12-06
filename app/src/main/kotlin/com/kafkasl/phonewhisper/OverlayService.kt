@@ -464,11 +464,33 @@ class OverlayService : Service() {
         }
     }
 
+    private fun accessibilityRepairIntent(): Intent {
+        val settingsIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (settingsIntent.resolveActivity(packageManager) != null) {
+            settingsIntent
+        } else {
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        }
+    }
+
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
         val ch = NotificationChannel(CHANNEL_ID, "DictAI", NotificationManager.IMPORTANCE_MIN)
         ch.setShowBadge(false)
         nm.createNotificationChannel(ch)
+    }
+
+    private fun executeInsertion(text: String, preserveClipboard: Boolean): InjectionResult {
+        val result = runCatching {
+            InsertionDiagnostics.insert(this, text, preserveClipboard)
+        }.getOrElse {
+            Log.w(TAG, "event=injection outcome=failure type=${it.javaClass.simpleName}")
+            InjectionResult.Failed
+        }
+        if (InjectionGateway.current() == null) {
+            updateNotif()
+        }
+        return result
     }
 
     private fun buildNotification(): Notification {
@@ -482,18 +504,15 @@ class OverlayService : Service() {
             .setOngoing(true)
 
         when (healthAlert) {
-            AccessibilityHealthAlert.RECONNECT_REQUIRED -> {
-                builder.setContentText("Insertion déconnectée par Android — touchez pour rétablir")
-                val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val pending = android.app.PendingIntent.getActivity(
-                    this, 0, intent,
-                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-                )
-                builder.setContentIntent(pending)
-            }
+            AccessibilityHealthAlert.RECONNECT_REQUIRED,
             AccessibilityHealthAlert.REVOKED_AFTER_USE -> {
-                builder.setContentText("Insertion désactivée — touchez pour réactiver")
-                val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                builder.setContentText(
+                    if (healthAlert == AccessibilityHealthAlert.RECONNECT_REQUIRED)
+                        "Insertion déconnectée par Android — touchez pour rétablir"
+                    else
+                        "Insertion désactivée — touchez pour réactiver"
+                )
+                val intent = accessibilityRepairIntent()
                 val pending = android.app.PendingIntent.getActivity(
                     this, 0, intent,
                     android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE

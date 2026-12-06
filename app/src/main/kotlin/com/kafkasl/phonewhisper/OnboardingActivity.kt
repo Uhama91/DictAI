@@ -170,7 +170,7 @@ class OnboardingActivity : AppCompatActivity() {
         Step("battery", "3. Batterie sans restriction", "Pour que le système ne tue pas la pastille en arrière-plan.",
             { isIgnoringBattery() }, "Autoriser",
             { runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
-                .onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }, visible = { isXiaomi() }, required = false),
+                .onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }, required = false),
 
         Step("autostart", "4. Démarrage automatique + verrouillage",
             "Activez DictAI dans la liste de démarrage automatique et verrouillez l'app dans les applications récentes.",
