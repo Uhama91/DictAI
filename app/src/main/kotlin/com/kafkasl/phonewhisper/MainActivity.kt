@@ -468,7 +468,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(settingsRow("Espace après chaque dictée",
             "Ajoute une espace à la fin de la transcription", spaceSwitch))
         root.addView(settingsRow("Mon vocabulaire", "Corrections mémorisées depuis l'overlay ou ajoutées ici") {
-            showVocabularyDialog()
+            startActivity(Intent(this, VocabularyActivity::class.java))
         })
         return root
     }
@@ -608,30 +608,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
         refresh()
-    }
-
-    private fun showVocabularyDialog() {
-        val originalRaw = Vocabulary.getRaw(this)
-        val field = EditText(this).apply {
-            setText(originalRaw)
-            isSingleLine = false
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 5
-            gravity = Gravity.TOP or Gravity.START
-            hint = "Dydy\ndidi => Dydy"
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            inkColors()
-        }
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Mon vocabulaire")
-            .setMessage("Une correction par ligne, au format « entendu => voulu ».")
-            .setView(field)
-            .setPositiveButton("Enregistrer") { _, _ ->
-                Vocabulary.setRaw(this, SyncVocabulary.reconcileEdit(originalRaw, field.text.toString(), Vocabulary.getRaw(this)))
-                toast("Vocabulaire enregistré")
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
     }
 
     private fun showEngineDialog(row: LinearLayout) {
@@ -870,12 +846,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or ((alpha.coerceIn(0, 255) and 0xFF) shl 24)
-
-    /** Force du texte argenté sur fond sombre pour les champs des dialogs. */
-    private fun EditText.inkColors() {
-        setTextColor(palette.ink)
-        setHintTextColor(palette.inkMuted)
-    }
 
     /** Teinte un switch en encre verte (coché) / atténué (décoché). */
     private fun MaterialSwitch.greenTint() {
