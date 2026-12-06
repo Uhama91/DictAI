@@ -111,4 +111,27 @@ import DictAICore
         #expect(throws: (any Error).self) { try store.createNote(text: "Ne doit pas sembler enregistrée") }
         #expect(store.document == old)
     }
+    @Test func libraryStoreEnforcesStrictOutboundSetPreferenceAndAllowsMergedRemoteForwardCompatiblePref() throws {
+        let store = try LibraryStore(root: location())
+        let phoneActor = "11111111-1111-4111-8111-111111111111"
+        let macActor = "22222222-2222-4222-8222-222222222222"
+
+        store.setPreference("formatting_engine", "local")
+        #expect(store.error != nil)
+        #expect(store.preference("formatting_engine", default: "off") == "off")
+
+        var remoteDoc = SyncDocument()
+        remoteDoc = try remoteDoc.recording([
+            "pref:formatting_engine": "local",
+            "pref:future_android_pref": "hello"
+        ], actor: phoneActor)
+        try store.commit(try NoteMerge.merge(local: store.document, remote: [remoteDoc], actor: macActor))
+        #expect(store.preference("formatting_engine", default: "off") == "local")
+        #expect(store.document.values["pref:future_android_pref"] == "hello")
+
+        store.error = nil
+        store.setPreference("theme_mode", "dark")
+        #expect(store.error == nil)
+        #expect(store.preference("theme_mode", default: "system") == "dark")
+    }
 }

@@ -1,7 +1,6 @@
 import Foundation
 import Testing
 @testable import DictAICore
-@testable import DictAI
 
 struct MultiDeviceSyncForwardCompatibilityTests {
     let phoneActor = "11111111-1111-4111-8111-111111111111"
@@ -81,32 +80,6 @@ struct MultiDeviceSyncForwardCompatibilityTests {
 
         let merged = try NoteMerge.merge(local: SyncDocument(), remote: [doc2], actor: macActor)
         #expect(merged.entries["pref:future_pref"]?.value == nil)
-    }
-
-    @Test @MainActor func libraryStoreEnforcesStrictOutboundSetPreferenceAndAllowsMergedRemoteForwardCompatiblePref() throws {
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        let store = try LibraryStore(root: tmp)
-
-        // Strict outbound validation rejects invalid local preference value / unknown key via setPreference
-        store.setPreference("formatting_engine", "local")
-        #expect(store.error != nil)
-        #expect(store.preference("formatting_engine", default: "off") == "off")
-
-        // But a merged remote document containing a forward-compatible pref or formatting_engine="local" commits cleanly via validateIncomingContent()
-        var remoteDoc = SyncDocument()
-        remoteDoc = try remoteDoc.recording([
-            "pref:formatting_engine": "local",
-            "pref:future_android_pref": "hello"
-        ], actor: phoneActor)
-        try store.commit(try NoteMerge.merge(local: store.document, remote: [remoteDoc], actor: macActor))
-        #expect(store.preference("formatting_engine", default: "off") == "local")
-        #expect(store.document.values["pref:future_android_pref"] == "hello")
-
-        // And valid local setPreference succeeds
-        store.error = nil
-        store.setPreference("theme_mode", "dark")
-        #expect(store.error == nil)
-        #expect(store.preference("theme_mode", default: "system") == "dark")
     }
 
     @Test func inboundValidationSymmetryEnforcesStrictBooleansAndSelectedFormatWhileAllowingFutureEnums() throws {
