@@ -55,7 +55,12 @@ import DictAICore
         if notify { onEdit?() }
     }
     func perform(_ action: () throws -> Void) { do { try action() } catch { self.error = error.localizedDescription } }
-    func setPreference(_ key: String, _ value: String) { perform { try commit(document.setting("pref:" + key, value: value, actor: actor)) } }
+    func setPreference(_ key: String, _ value: String) {
+        perform {
+            try PreferenceContract.validate(key: "pref:" + key, value: value)
+            try commit(document.setting("pref:" + key, value: value, actor: actor))
+        }
+    }
     @discardableResult func createNote(text: String = "", folder: String? = nil) throws -> Note {
         var note = Note(text: text, folderId: folder)
         if !text.isEmpty { note.title = TextLimit.prefix(text.split(separator: "\n").first.map(String.init) ?? "Nouvelle note", utf16: 70) }
