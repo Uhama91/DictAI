@@ -159,17 +159,21 @@ class OnboardingActivity : AppCompatActivity() {
             if (AccessibilitySetup.status(this) == AccessibilityServiceStatus.ENABLED_NOT_CONNECTED) "Reconnecter" else "Activer l’insertion",
             { AccessibilitySetup.showHelp(this) }, required = false),
 
-        Step("interrupt", "Désactiver « Interrompre si non utilisée »",
+        Step("restricted", "1. Autoriser les paramètres restreints",
+            "Réglages → Apps → DictAI → en bas de page : activez « Autoriser les paramètres restreints » (sans quoi l'accessibilité reste grisée).",
+            { null }, "Ouvrir la fiche", { openAppDetails() }, visible = { isXiaomi() }, required = false),
+
+        Step("interrupt", "2. Désactiver l'interruption d'activité",
             "En haut de la fiche de l'app, désactivez « Interrompre l'activité si l'app n'est pas utilisée » (sinon HyperOS retire les permissions).",
             { null }, "Ouvrir la fiche", { openAppDetails() }, visible = { isXiaomi() }, required = false),
 
-        Step("battery", "Batterie sans restriction", "Pour que le système ne tue pas la pastille en arrière-plan.",
+        Step("battery", "3. Batterie sans restriction", "Pour que le système ne tue pas la pastille en arrière-plan.",
             { isIgnoringBattery() }, "Autoriser",
             { runCatching { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
-                .onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }, required = false),
+                .onFailure { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } }, visible = { isXiaomi() }, required = false),
 
-        Step("autostart", "Démarrage automatique (autostart)",
-            "Activez DictAI dans la liste de démarrage automatique pour qu'il survive aux nettoyages de RAM.",
+        Step("autostart", "4. Démarrage automatique + verrouillage",
+            "Activez DictAI dans la liste de démarrage automatique et verrouillez l'app dans les applications récentes.",
             { null }, "Ouvrir", { openAutostart() }, visible = { isXiaomi() }, required = false),
 
         Step("notif", "Notifications", "Pour retrouver les commandes de DictAI dans les notifications. Vous pourrez l’activer plus tard.",

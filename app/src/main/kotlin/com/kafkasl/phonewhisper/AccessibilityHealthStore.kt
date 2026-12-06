@@ -17,4 +17,8 @@ internal class AccessibilityHealthStore(context: Context) {
         wasEverConnected = true
         lastConnectedAtMs = nowMs
     }
+
+    fun recordDisconnect() {
+        // Optional tracking if needed by policy
+    }
 }

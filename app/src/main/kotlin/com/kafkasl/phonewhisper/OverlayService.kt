@@ -471,23 +471,57 @@ class OverlayService : Service() {
         nm.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(): Notification =
-        Notification.Builder(this, CHANNEL_ID)
+    private fun buildNotification(): Notification {
+        val healthAlert = AccessibilityHealthPolicy.evaluate(
+            AccessibilitySetup.status(this),
+            AccessibilityHealthStore(this).wasEverConnected
+        )
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("DictAI actif")
-            .setContentText(
-                when (state) {
-                    State.MIC_UNARMED -> "Ouvre l'app pour activer le micro"
-                    State.RECORDING -> "Enregistrement..."
-                    State.PAUSING -> "Mise en pause…"
-                    State.PAUSED -> "Dictée en pause — appuyez pour reprendre"
-                    State.TRANSCRIBING -> "Transcription..."
-                    State.CANCELLING -> "Annulation de la dictée…"
-                    else -> "Appuie sur le bouton pour dicter"
-                }
-            )
             .setSmallIcon(R.drawable.ic_mic)
             .setOngoing(true)
-            .build()
+
+        when (healthAlert) {
+            AccessibilityHealthAlert.RECONNECT_REQUIRED -> {
+                builder.setContentText("Insertion déconnectée par Android — touchez pour rétablir")
+                val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 0, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+            AccessibilityHealthAlert.REVOKED_AFTER_USE -> {
+                builder.setContentText("Insertion désactivée — touchez pour réactiver")
+                val intent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 0, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+            AccessibilityHealthAlert.NONE -> {
+                builder.setContentText(
+                    when (state) {
+                        State.MIC_UNARMED -> "Ouvre l'app pour activer le micro"
+                        State.RECORDING -> "Enregistrement..."
+                        State.PAUSING -> "Mise en pause…"
+                        State.PAUSED -> "Dictée en pause — appuyez pour reprendre"
+                        State.TRANSCRIBING -> "Transcription..."
+                        State.CANCELLING -> "Annulation de la dictée…"
+                        else -> "Appuie sur le bouton pour dicter"
+                    }
+                )
+                val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 0, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+        }
+        return builder.build()
+    }
 
     private fun startForegroundSpecialUse(): Boolean {
         return try {

@@ -40,6 +40,7 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
 
     override fun onServiceConnected() {
         connected = this
+        AccessibilityHealthStore(this).markConnected()
         InjectionGateway.register(this)
         try {
             startForegroundService(Intent(this, OverlayService::class.java))
@@ -93,6 +94,7 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
 
     private fun clearConnection() {
         if (connected === this) connected = null
+        AccessibilityHealthStore(this).recordDisconnect()
         InjectionGateway.unregister(this)
         resolvedTargetTracker.clear()
     }
