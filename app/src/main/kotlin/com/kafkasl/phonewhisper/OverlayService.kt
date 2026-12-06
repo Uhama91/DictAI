@@ -185,6 +185,8 @@ class OverlayService : Service() {
         const val ACTION_OPEN_NOTES = "com.uhama.whisperpin.OPEN_NOTES"
         const val ACTION_ARM_MIC = "com.uhama.whisperpin.ARM_MIC"
         const val ACTION_THEME_CHANGED = "com.uhama.whisperpin.THEME_CHANGED"
+        const val ACTION_TOGGLE_MANUAL_HIDE = "com.uhama.whisperpin.TOGGLE_MANUAL_HIDE"
+        const val ACTION_REFRESH_SUPPRESSION = "com.uhama.whisperpin.REFRESH_SUPPRESSION"
         private const val DOUBLE_TAP_MS = 280L
         private const val RECORD_STOP_TIMEOUT_MS = 1_000L
         @Volatile var micArmed = false

@@ -470,6 +470,9 @@ class MainActivity : AppCompatActivity() {
         root.addView(settingsRow("Mon vocabulaire", "Corrections mémorisées depuis l'overlay ou ajoutées ici") {
             startActivity(Intent(this, VocabularyActivity::class.java))
         })
+        root.addView(settingsRow("Masquage automatique & apps exclues", "Gérer l'affichage de la pastille (caméra, applications tierces)") {
+            startActivity(Intent(this, OverlayExcludedAppsActivity::class.java))
+        })
         return root
     }
 
