@@ -9,7 +9,7 @@ import Testing
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        let store = try LibraryStore(directory: dir, actor: "11111111-1111-4111-8111-111111111111")
+        let store = try LibraryStore(root: dir)
         for index in 1...100 {
             try store.addVocabulary("terme\(index) => Valeur\(index)")
         }
