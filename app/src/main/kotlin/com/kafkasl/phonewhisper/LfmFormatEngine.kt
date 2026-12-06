@@ -7,9 +7,11 @@ import android.util.Log
 import java.io.File
 import java.util.concurrent.CancellationException
 import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -79,17 +81,34 @@ internal class LfmFormatEngineInstance internal constructor(
 
     fun warm(context: Context) {
         val appContext = context.applicationContext ?: context
-        val modelFile = runCatching { modelFileProvider(appContext) }.getOrNull() ?: return
-        warmWithModel(modelFile)
+        val launchEpoch = epoch.get()
+        worker.execute {
+            if (epoch.get() != launchEpoch) return@execute
+            val modelFile = runCatching { modelFileProvider(appContext) }.getOrNull() ?: return@execute
+            try {
+                ensureLoaded(modelFile, launchEpoch)
+            } catch (_: Throwable) {
+                // Warm-up failures are non-fatal; format() retries or falls back cleanly.
+            } finally {
+                if (epoch.get() == launchEpoch && residentNative != null) {
+                    scheduleIdleUnload(launchEpoch)
+                }
+            }
+        }
     }
 
     internal fun warmWithModel(modelFile: File) {
         val launchEpoch = epoch.get()
         worker.execute {
             if (epoch.get() != launchEpoch) return@execute
-            runCatching { ensureLoaded(modelFile, launchEpoch) }
-            if (epoch.get() == launchEpoch && residentNative != null) {
-                scheduleIdleUnload(launchEpoch)
+            try {
+                ensureLoaded(modelFile, launchEpoch)
+            } catch (_: Throwable) {
+                // Warm-up failures are non-fatal.
+            } finally {
+                if (epoch.get() == launchEpoch && residentNative != null) {
+                    scheduleIdleUnload(launchEpoch)
+                }
             }
         }
     }
@@ -126,49 +145,69 @@ internal class LfmFormatEngineInstance internal constructor(
         val prompt = LfmFormattingPrompt.build(transcript, format, language, protectedTerms)
         val maxTokens = (transcript.length + 256).coerceIn(256, 2048)
 
+        val inFlight = AtomicBoolean(true)
+        val aborted = AtomicBoolean(false)
+        val futureRef = AtomicReference<Future<*>?>(null)
+
         val future = worker.submit<String?> {
-            if (cancellation.isCancelled || epoch.get() != launchEpoch) return@submit null
-            val native = ensureLoaded(modelFile, launchEpoch) ?: return@submit null
-            if (cancellation.isCancelled || epoch.get() != launchEpoch) return@submit null
-            val remainingMs = (timeoutMs - (elapsedRealtimeMs() - startedMs)).coerceAtLeast(1L)
-            val rawOutput = native.generate(
-                prompt = prompt,
-                maxTokens = maxTokens,
-                timeoutMs = remainingMs,
-                onChunk = {},
-                grammar = LfmFormattingPrompt.JSON_TEXT_GBNF,
-                isCancelled = { cancellation.isCancelled || epoch.get() != launchEpoch },
-            )
-            if (epoch.get() == launchEpoch) scheduleIdleUnload(launchEpoch)
-            if (cancellation.isCancelled || epoch.get() != launchEpoch) return@submit null
-            LfmFormattingPrompt.extractOutput(rawOutput, transcript, protectedTerms)
+            try {
+                if (cancellation.isCancelled || aborted.get() || epoch.get() != launchEpoch) return@submit null
+                val native = ensureLoaded(modelFile, launchEpoch) ?: return@submit null
+                if (cancellation.isCancelled || aborted.get() || epoch.get() != launchEpoch) return@submit null
+                val remainingMs = (timeoutMs - (elapsedRealtimeMs() - startedMs)).coerceAtLeast(1L)
+                val rawOutput = native.generate(
+                    prompt = prompt,
+                    maxTokens = maxTokens,
+                    timeoutMs = remainingMs,
+                    onChunk = {},
+                    grammar = LfmFormattingPrompt.JSON_TEXT_GBNF,
+                    isCancelled = { cancellation.isCancelled || aborted.get() || epoch.get() != launchEpoch },
+                )
+                if (cancellation.isCancelled || aborted.get() || epoch.get() != launchEpoch) return@submit null
+                LfmFormattingPrompt.extractOutput(rawOutput, transcript, protectedTerms)
+            } finally {
+                if (epoch.get() == launchEpoch && residentNative != null) {
+                    scheduleIdleUnload(launchEpoch)
+                }
+            }
         }
+        futureRef.set(future)
 
         cancellation.onCancel {
-            activeNative.get()?.cancel()
-            future.cancel(false)
+            if (inFlight.compareAndSet(true, false)) {
+                aborted.set(true)
+                activeNative.get()?.cancel()
+                futureRef.getAndSet(null)?.cancel(false)
+            }
         }
 
         val result = try {
             future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            aborted.set(true)
             activeNative.get()?.cancel()
             future.cancel(false)
             logEvent("timeout", elapsedRealtimeMs() - startedMs)
             return null
         } catch (_: CancellationException) {
+            aborted.set(true)
             activeNative.get()?.cancel()
             logEvent("cancelled", elapsedRealtimeMs() - startedMs)
             return null
         } catch (_: InterruptedException) {
+            aborted.set(true)
             activeNative.get()?.cancel()
             future.cancel(false)
             Thread.currentThread().interrupt()
             logEvent("interrupted", elapsedRealtimeMs() - startedMs)
             return null
         } catch (_: Throwable) {
+            aborted.set(true)
             logEvent("error", elapsedRealtimeMs() - startedMs)
             return null
+        } finally {
+            inFlight.set(false)
+            futureRef.set(null)
         }
 
         logEvent(if (result != null) "applied" else "rejected_or_empty", elapsedRealtimeMs() - startedMs)

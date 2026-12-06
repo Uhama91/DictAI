@@ -267,4 +267,90 @@ class LfmLocalFormattingTest {
             root.deleteRecursively()
         }
     }
+
+    @Test fun staleCancellationOfCompletedCoordinatorNeverCancelsSubsequentFormatCall() {
+        val root = Files.createTempDirectory("lfm-engine-stale-cancel-test").toFile()
+        val modelFile = File(root, "LFM3-1.7B-QAD-Q4_0.gguf").apply { writeText("stub") }
+        try {
+            val secondStartedLatch = CountDownLatch(1)
+            val secondReleaseLatch = CountDownLatch(1)
+            val nativeCancelCount = AtomicBoolean(false)
+            val blockSecondCall = AtomicBoolean(false)
+
+            val bindings = object : LocalFormatNativeApi {
+                override val runtimeName = "fake-lfm3"
+                override fun open(path: ByteArray, contextSize: Int, threads: Int): Long = 1L
+                override fun generate(
+                    handle: Long,
+                    generation: Long,
+                    prompt: ByteArray,
+                    grammar: ByteArray?,
+                    maxTokens: Int,
+                    timeoutMs: Long,
+                    sink: LocalFormatChunkSink,
+                ): ByteArray? {
+                    if (blockSecondCall.get()) {
+                        secondStartedLatch.countDown()
+                        secondReleaseLatch.await(3, TimeUnit.SECONDS)
+                        return """{"text":"Deuxième appel réussi."}""".toByteArray(Charsets.UTF_8)
+                    }
+                    return """{"text":"Premier appel réussi."}""".toByteArray(Charsets.UTF_8)
+                }
+
+                override fun cancel(handle: Long, generation: Long) {
+                    nativeCancelCount.set(true)
+                    secondReleaseLatch.countDown()
+                }
+
+                override fun close(handle: Long) {}
+            }
+
+            val engine = LfmFormatEngine.forTesting(
+                modelFileProvider = { modelFile },
+                nativeOpener = { _, _, _ -> LocalFormatNative.forTesting(bindings) },
+                idleTimeoutMs = 60_000L,
+            )
+
+            val emailFormat = PostProcessingFormats.builtins.first { it.id == "email" }
+            val firstCancellation = DictationCancellationCoordinator()
+            val firstResult = engine.formatWithModel(
+                modelFile = modelFile,
+                transcript = "premier appel",
+                format = emailFormat,
+                language = DictationLanguage.FRENCH,
+                protectedTerms = emptyList(),
+                cancellation = firstCancellation,
+            )
+            assertEquals("Premier appel réussi.", firstResult)
+
+            blockSecondCall.set(true)
+            val secondCancellation = DictationCancellationCoordinator()
+            val caller = Executors.newSingleThreadExecutor()
+            try {
+                val secondFuture = caller.submit<String?> {
+                    engine.formatWithModel(
+                        modelFile = modelFile,
+                        transcript = "deuxième appel",
+                        format = emailFormat,
+                        language = DictationLanguage.FRENCH,
+                        protectedTerms = emptyList(),
+                        cancellation = secondCancellation,
+                        timeoutMs = 5_000L,
+                    )
+                }
+                assertTrue(secondStartedLatch.await(2, TimeUnit.SECONDS))
+                // Cancelling the ALREADY-COMPLETED first coordinator must not abort the second call.
+                firstCancellation.cancel()
+                assertFalse(nativeCancelCount.get())
+                secondReleaseLatch.countDown()
+                assertEquals("Deuxième appel réussi.", secondFuture.get(2, TimeUnit.SECONDS))
+                assertFalse(nativeCancelCount.get())
+            } finally {
+                caller.shutdownNow()
+                engine.unload()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
 }
