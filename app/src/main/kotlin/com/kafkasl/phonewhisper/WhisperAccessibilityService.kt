@@ -14,11 +14,23 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
         private set
 
     private val targetTracker = LastFocusedTargetTracker<AccessibilityNodeInfo>(
-        ownPackageName = "",
+        ownPackageName = "", // Will be dynamically populated via lazy property or getter
         onEvict = { node ->
             runCatching { node.recycle() }
         }
     )
+
+    private val ownPkg: String
+        get() = packageName
+
+    private val resolvedTargetTracker by lazy {
+        LastFocusedTargetTracker<AccessibilityNodeInfo>(
+            ownPackageName = packageName,
+            onEvict = { node ->
+                runCatching { node.recycle() }
+            }
+        )
+    }
 
     companion object {
         private const val TAG = "WhisperPin"
@@ -42,7 +54,7 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
             val pkg = evt.packageName?.toString()
             when (evt.eventType) {
                 AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
-                    targetTracker.onWindowPackageChanged(pkg)
+                    resolvedTargetTracker.onWindowPackageChanged(pkg)
                 }
                 AccessibilityEvent.TYPE_VIEW_FOCUSED,
                 AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
@@ -51,8 +63,12 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
                         val isPassword = source.isPassword
                         val inputType = source.inputType
                         val isSensitive = SensitiveInputPolicy.isSensitive(isPassword, inputType)
-                        val obtained = AccessibilityNodeInfo.obtain(source)
-                        targetTracker.record(pkg, obtained, isSensitive)
+                        val isEditable = source.isEditable
+                        val isFallback = isKnownFallbackTarget(source)
+                        if ((isEditable || isFallback) && !isSensitive) {
+                            val obtained = AccessibilityNodeInfo.obtain(source)
+                            resolvedTargetTracker.record(pkg, obtained, isSensitive)
+                        }
                     } finally {
                         runCatching { source.recycle() }
                     }
@@ -78,14 +94,25 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     private fun clearConnection() {
         if (connected === this) connected = null
         InjectionGateway.unregister(this)
-        targetTracker.clear()
+        resolvedTargetTracker.clear()
     }
 
     override fun inject(text: String): InjectionResult {
         lastInsertionIssue = "Aucun champ accessible. Touchez le champ de l’application avant de dicter."
         return try {
             val candidates = findInjectionCandidates()
-            val rememberedNode = targetTracker.current(null)
+            val activeExternalPackage = try {
+                val root = rootInActiveWindow
+                try {
+                    root?.packageName?.toString()
+                } finally {
+                    root?.recycle()
+                }
+            } catch (_: Throwable) {
+                null
+            }
+
+            val rememberedNode = resolvedTargetTracker.current(activeExternalPackage)
             val rememberedClone = rememberedNode?.let { node ->
                 if (node.refresh() && !SensitiveInputPolicy.isSensitive(node.isPassword, node.inputType)) {
                     AccessibilityNodeInfo.obtain(node)
@@ -107,10 +134,6 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
                 orchestrateInjection(
                     directInsert = {
                         preparedTarget = selectedTargetNode?.let { node ->
-                            if (!node.isFocused) {
-                                runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
-                                node.refresh()
-                            }
                             focusAndReadTarget(node)
                         }
                         if (selectedTargetNode != null && preparedTarget == null) {
@@ -125,10 +148,10 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
             } finally {
                 candidates.forEach { runCatching { it.recycle() } }
                 rememberedClone?.let { runCatching { it.recycle() } }
-                preparedTarget?.node?.let { runCatching { it.recycle() } }
+                // Note: preparedTarget?.node is an alias of candidates or rememberedClone, never recycle separately!
             }
         } catch (t: Throwable) {
-            if (BuildConfig.DEBUG) Log.w(TAG, "inject error", t)
+            if (BuildConfig.DEBUG) Log.i(TAG, "inject error", t)
             InjectionResult.Failed
         }
     }
@@ -253,9 +276,13 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
         allowFocus: Boolean = true,
     ): PreparedTarget? {
         val initiallyFocused = node.isFocused
-        if (!allowFocus && !initiallyFocused) return null
+        if (!initiallyFocused && allowFocus) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            node.refresh()
+        }
+        if (!node.isFocused && allowFocus) return null
         return focusAndReadFresh(
-            initiallyFocused = initiallyFocused,
+            initiallyFocused = node.isFocused,
             requestFocus = {
                 if (allowFocus) node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) else false
             },
@@ -303,6 +330,10 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     }
 
     private fun tryPaste(node: AccessibilityNodeInfo): Boolean {
+        if (!node.isFocused) {
+            node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+            node.refresh()
+        }
         if (!node.refresh()) return false
         if (!node.isFocused || !isKnownFallbackTarget(node)) return false
         val isPassword = node.isPassword
