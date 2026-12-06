@@ -90,43 +90,72 @@ import DictAICore
         }
         try require(NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier, "Impossible de réactiver l’application d’origine.")
         let app = AXUIElementCreateApplication(application.processIdentifier)
-        if usesNativePaste {
-            try require(nativePasteTargetIsFocused(app, window: target, pid: application.processIdentifier),
+        var activeTarget: AXUIElement? = target
+        var activeNativePaste = usesNativePaste
+        var activeOriginal = original
+        var activeRange = range
+        if !usesNativePaste {
+            if let currentTarget = activeTarget {
+                for _ in 0..<20 {
+                    _ = AXUIElementSetAttributeValue(currentTarget, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+                    if attribute(app, kAXFocusedUIElementAttribute).map({ CFEqual($0, currentTarget) }) == true { break }
+                    try await Task.sleep(nanoseconds: 50_000_000)
+                }
+            }
+            let targetFocused = activeTarget.map { currentTarget in
+                attribute(app, kAXFocusedUIElementAttribute).map { CFEqual($0, currentTarget) } == true
+            } ?? false
+            let externalFrontmost = NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier
+            var isSecure = false
+            if let focused = element(app, kAXFocusedUIElementAttribute) {
+                let role = attribute(focused, kAXRoleAttribute) as? String ?? ""
+                let subrole = attribute(focused, kAXSubroleAttribute) as? String ?? ""
+                isSecure = role == "AXSecureTextField" || subrole == kAXSecureTextFieldSubrole
+            }
+            if InsertionTargetRecovery.shouldRetryStaleCapture(alreadyRetried: false, externalAppFrontmost: externalFrontmost, targetStillFocused: targetFocused), !isSecure {
+                self.target = nil; self.original = nil; self.range = nil; self.nativePaste = false
+                captureField()
+                if let refreshedTarget = self.target {
+                    activeTarget = refreshedTarget
+                    activeNativePaste = nativePaste
+                    activeOriginal = original
+                    activeRange = range
+                }
+            }
+        }
+        if activeNativePaste {
+            try require(activeTarget.map { nativePasteTargetIsFocused(app, window: $0, pid: application.processIdentifier) } == true,
                         "La zone de saisie active ne permet plus le collage. Votre texte reste dans le brouillon.")
         } else {
-            for _ in 0..<20 {
-                _ = AXUIElementSetAttributeValue(target, kAXFocusedAttribute as CFString, kCFBooleanTrue)
-                if attribute(app, kAXFocusedUIElementAttribute).map({ CFEqual($0, target) }) == true { break }
-                try await Task.sleep(nanoseconds: 50_000_000)
-            }
-            guard let focused = attribute(app, kAXFocusedUIElementAttribute), CFEqual(focused, target) else {
+            guard let activeTarget, let focused = attribute(app, kAXFocusedUIElementAttribute), CFEqual(focused, activeTarget) else {
                 throw DataError.invalid("Le champ d’origine a perdu le focus. Utilisez Copier.")
             }
         }
-        if let range {
-            _ = AXUIElementSetAttributeValue(target, kAXSelectedTextRangeAttribute as CFString, range)
-            try require(attribute(target, kAXSelectedTextRangeAttribute).map { CFEqual($0, range) } == true,
+        if let activeRange, let activeTarget {
+            _ = AXUIElementSetAttributeValue(activeTarget, kAXSelectedTextRangeAttribute as CFString, activeRange)
+            try require(attribute(activeTarget, kAXSelectedTextRangeAttribute).map { CFEqual($0, activeRange) } == true,
                         "Impossible de retrouver la position du curseur. Le texte reste dans le brouillon.")
         }
         var selection: NSRange?
-        if let range {
+        if let activeRange {
             var value = CFRange()
-            if AXValueGetValue(range, .cfRange, &value) { selection = NSRange(location: value.location, length: value.length) }
+            if AXValueGetValue(activeRange, .cfRange, &value) { selection = NSRange(location: value.location, length: value.length) }
         }
-        let expected = InsertionReceipt.expected(original: original, selection: selection, inserted: text)
+        let expected = InsertionReceipt.expected(original: activeOriginal, selection: selection, inserted: text)
+        guard let activeTarget else { throw DataError.invalid("Sélectionnez un champ dans l’application souhaitée, puis choisissez Insérer le texte. Le brouillon est conservé.") }
         // Some web editors acknowledge AXSelectedText without actually changing the field.
         // Only try this path when its effect can be read back; otherwise use real paste events.
         return try await InsertionDelivery.send(canVerify: expected != nil, select: {
-            _ = AXUIElementSetAttributeValue(target, kAXSelectedTextAttribute as CFString, text as CFString)
+            _ = AXUIElementSetAttributeValue(activeTarget, kAXSelectedTextAttribute as CFString, text as CFString)
         }, read: {
-            try await self.receipt(target, expected: expected)
+            try await self.receipt(activeTarget, expected: expected)
         }, paste: {
             var pasteAction: (() throws -> Void)?
-            if usesNativePaste { pasteAction = { try self.performNativePaste(app) } }
+            if activeNativePaste { pasteAction = { try self.performNativePaste(app) } }
             try await self.clipboard.paste(text, performPaste: pasteAction) {
-                if usesNativePaste { return self.nativePasteTargetIsFocused(app, window: target, pid: application.processIdentifier) }
+                if activeNativePaste { return self.nativePasteTargetIsFocused(app, window: activeTarget, pid: application.processIdentifier) }
                 return NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier &&
-                self.attribute(app, kAXFocusedUIElementAttribute).map { CFEqual($0, target) } == true
+                self.attribute(app, kAXFocusedUIElementAttribute).map { CFEqual($0, activeTarget) } == true
             }
         })
     }
