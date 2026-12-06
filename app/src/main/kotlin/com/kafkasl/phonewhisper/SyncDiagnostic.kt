@@ -17,13 +17,11 @@ internal object SyncDiagnostic {
     }
 
     fun summaryLabel(connected: Boolean, status: String, deviceCount: Int, lastSyncedAt: Long): String {
-        if (!connected) {
-            return "Mode local · appuyer pour connecter"
-        }
         return when (status) {
+            "data_error", "network_error", "reconnect", "login_error" -> "Erreur · appuyer pour inspecter"
             "synced" -> "Synchronisé · $deviceCount appareil${if (deviceCount > 1) "s" else ""}"
-            "data_error" -> "Erreur de données · appuyer pour inspecter"
-            else -> "Synchronisation en cours..."
+            "pending", "syncing", "connecting" -> "Synchronisation en cours..."
+            else -> if (connected) "Connecté" else "Mode local · appuyer pour connecter"
         }
     }
 

@@ -42,10 +42,11 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
     private val rerunRequested = java.util.concurrent.atomic.AtomicBoolean(false)
 
     fun lastErrorDetail(): String? = state.getString("last_error_detail", null)
-    private fun recordError(status: String, error: Throwable) {
+    internal fun recordError(status: String, error: Throwable) {
         val detail = SyncDiagnostic.formatError(error)
         state.edit().putString("last_error_detail", detail).commit()
-        setStatus(status)
+        state.edit().putString("status", status).commit()
+        notifyObservers()
     }
     private var local: Pair<String, PreferenceSyncStore>? = null
     private var applyingRemote = false
