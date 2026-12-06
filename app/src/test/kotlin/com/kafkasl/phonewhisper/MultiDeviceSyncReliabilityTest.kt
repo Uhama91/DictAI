@@ -92,4 +92,17 @@ class MultiDeviceSyncReliabilityTest {
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             super.getSharedPreferences("${prefix}_$name", mode)
     }
+    @Test fun `preference sync coordinator persists and clears lastErrorDetail on error and success`() {
+        val app = RuntimeEnvironment.getApplication()
+        val coordinator = PreferenceSyncCoordinator.get(app)
+        val prefs = app.getSharedPreferences("dictai_sync_status", Context.MODE_PRIVATE)
+        
+        assertNull(coordinator.lastErrorDetail())
+
+        prefs.edit().putString("status", "network_error").putString("last_error_detail", "Réseau indisponible: timeout").commit()
+        assertEquals("Réseau indisponible: timeout", coordinator.lastErrorDetail())
+
+        coordinator.disconnect()
+        assertNull(coordinator.lastErrorDetail())
+    }
 }

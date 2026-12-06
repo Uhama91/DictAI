@@ -1,7 +1,5 @@
 package com.kafkasl.phonewhisper
-
 // Modified from Phone Whisper by kafkasl for DictAI; see repository NOTICE.
-
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -25,7 +23,6 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
 class MainActivity : AppCompatActivity() {
     private enum class Screen { HOME, DICTATION, FORMATTING, PREFERENCES }
-
     private var screen = Screen.HOME
     private var contentScroll: ScrollView? = null
     private val synchronizedData = { renderScreen(contentScroll?.scrollY ?: 0) }
@@ -33,20 +30,29 @@ class MainActivity : AppCompatActivity() {
     private var updateBannerContainer: LinearLayout? = null
     private var displayedUpdate: AppUpdate? = null
     private var updateStatusSubtitle: TextView? = null
+    private val syncStatusObserver = { refreshSyncStatus() }
+    private fun refreshSyncStatus() {
+        val coord = PreferenceSyncCoordinator.get(this)
+        syncStatusSubtitle?.text = SyncDiagnostic.summaryLabel(coord.currentSession() != null, coord.status(), coord.deviceCount(), coord.lastSyncedAt())
+    }
+    private var syncStatusSubtitle: TextView? = null
     private val updatedVersion = { refreshAppUpdates() }
-
     private val palette: ThemePalette
         get() = ThemeTokens.palette(this)
-
     override fun onStart() {
         super.onStart()
-        PreferenceSyncCoordinator.get(this).observeData(synchronizedData)
+        val coord = PreferenceSyncCoordinator.get(this)
+        coord.observe(syncStatusObserver)
+        coord.observeData(synchronizedData)
         appUpdates.observe(updatedVersion)
         refreshAppUpdates()
+        refreshSyncStatus()
     }
 
     override fun onStop() {
-        PreferenceSyncCoordinator.get(this).unobserveData(synchronizedData)
+        val coord = PreferenceSyncCoordinator.get(this)
+        coord.unobserve(syncStatusObserver)
+        coord.unobserveData(synchronizedData)
         appUpdates.unobserve(updatedVersion)
         super.onStop()
     }
@@ -118,6 +124,7 @@ class MainActivity : AppCompatActivity() {
         updateBannerContainer = null
         displayedUpdate = null
         updateStatusSubtitle = null
+        syncStatusSubtitle = null
 
         val root = when (screen) {
             Screen.HOME -> buildHomePage()
@@ -141,6 +148,7 @@ class MainActivity : AppCompatActivity() {
         if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }
         refresh()
         refreshAppUpdates()
+        refreshSyncStatus()
     }
 
     private fun refreshAppUpdates() {
@@ -315,9 +323,11 @@ class MainActivity : AppCompatActivity() {
         updateStatusSubtitle = updateRow.findViewWithTag("subtitle")
         root.addView(updateRow)
         root.addView(sectionHeader("Mes appareils"))
-        root.addView(settingsRow("Compte et synchronisation", "Partager vocabulaire, préférences, dossiers et notes") {
+        val syncRow = settingsRow("Compte et synchronisation", "Partager vocabulaire, préférences, dossiers et notes") {
             startActivity(Intent(this, AccountSyncActivity::class.java))
-        })
+        }
+        syncStatusSubtitle = syncRow.findViewWithTag("subtitle")
+        root.addView(syncRow)
         root.addView(sectionHeader("Installation"))
 
         root.addView(settingsRow("Assistant d'installation", "Configurer et vérifier les permissions") {
