@@ -3,7 +3,6 @@ package com.kafkasl.phonewhisper
 // Modified from Phone Whisper by kafkasl for DictAI; see repository NOTICE.
 
 import android.accessibilityservice.AccessibilityService
-import com.kafkasl.phonewhisper.BuildConfig
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
@@ -13,6 +12,14 @@ import android.view.accessibility.AccessibilityNodeInfo
 class WhisperAccessibilityService : AccessibilityService(), InjectionController {
     internal var lastInsertionIssue: String? = null
         private set
+
+    private val targetTracker = LastFocusedTargetTracker<AccessibilityNodeInfo>(
+        ownPackageName = "",
+        onEvict = { node ->
+            runCatching { node.recycle() }
+        }
+    )
+
     companion object {
         private const val TAG = "WhisperPin"
         @Volatile internal var connected: WhisperAccessibilityService? = null
@@ -29,7 +36,33 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
         }
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        try {
+            val evt = event ?: return
+            val pkg = evt.packageName?.toString()
+            when (evt.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                    targetTracker.onWindowPackageChanged(pkg)
+                }
+                AccessibilityEvent.TYPE_VIEW_FOCUSED,
+                AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED -> {
+                    val source = evt.source ?: return
+                    try {
+                        val isPassword = source.isPassword
+                        val inputType = source.inputType
+                        val isSensitive = SensitiveInputPolicy.isSensitive(isPassword, inputType)
+                        val obtained = AccessibilityNodeInfo.obtain(source)
+                        targetTracker.record(pkg, obtained, isSensitive)
+                    } finally {
+                        runCatching { source.recycle() }
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "onAccessibilityEvent error", t)
+        }
+    }
+
     override fun onInterrupt() {}
 
     override fun onDestroy() {
@@ -45,44 +78,73 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     private fun clearConnection() {
         if (connected === this) connected = null
         InjectionGateway.unregister(this)
+        targetTracker.clear()
     }
 
     override fun inject(text: String): InjectionResult {
         lastInsertionIssue = "Aucun champ accessible. Touchez le champ de l’application avant de dicter."
-        val candidates = findInjectionCandidates()
-        val selectedTarget = selectInjectionTarget(
-            candidates = candidates,
-            isFocused = { it.isFocused },
-            isKnownEditable = { it.isEditable },
-            isKnownFallback = ::isKnownFallbackTarget,
-        )
         return try {
+            val candidates = findInjectionCandidates()
+            val rememberedNode = targetTracker.current(null)
+            val rememberedClone = rememberedNode?.let { node ->
+                if (node.refresh() && !SensitiveInputPolicy.isSensitive(node.isPassword, node.inputType)) {
+                    AccessibilityNodeInfo.obtain(node)
+                } else {
+                    null
+                }
+            }
+
+            val selectedTargetNode = selectBestInsertionCandidate(
+                liveCandidates = candidates,
+                rememberedCandidate = rememberedClone,
+                isFocused = { it.isFocused },
+                isKnownEditable = { it.isEditable },
+                isKnownFallback = ::isKnownFallbackTarget,
+            )
+
             var preparedTarget: PreparedTarget? = null
-            orchestrateInjection(
-                directInsert = {
-                    preparedTarget = selectedTarget?.let(::focusAndReadTarget)
-                    if (selectedTarget != null && preparedTarget == null) {
-                        lastInsertionIssue = "Le champ a perdu le focus ou n’est plus disponible. Touchez-le à nouveau avant de dicter."
-                    }
-                    preparedTarget?.let { tryDirectSetText(it, text) } == true
-                },
-                targetSafety = { targetSafety(preparedTarget) },
-                prepareClipboard = { DictationClipboard.copy(this, text) },
-                paste = { preparedTarget?.node?.let(::tryPaste) == true },
-            ).also { if (it == InjectionResult.Inserted) lastInsertionIssue = null }
-        } finally {
-            candidates.forEach { it.recycle() }
+            try {
+                orchestrateInjection(
+                    directInsert = {
+                        preparedTarget = selectedTargetNode?.let { node ->
+                            if (!node.isFocused) {
+                                runCatching { node.performAction(AccessibilityNodeInfo.ACTION_FOCUS) }
+                                node.refresh()
+                            }
+                            focusAndReadTarget(node)
+                        }
+                        if (selectedTargetNode != null && preparedTarget == null) {
+                            lastInsertionIssue = "Le champ a perdu le focus ou n’est plus disponible. Touchez-le à nouveau avant de dicter."
+                        }
+                        preparedTarget?.let { tryDirectSetText(it, text) } == true
+                    },
+                    targetSafety = { targetSafety(preparedTarget) },
+                    prepareClipboard = { DictationClipboard.copy(this, text) },
+                    paste = { preparedTarget?.node?.let(::tryPaste) == true },
+                ).also { if (it == InjectionResult.Inserted) lastInsertionIssue = null }
+            } finally {
+                candidates.forEach { runCatching { it.recycle() } }
+                rememberedClone?.let { runCatching { it.recycle() } }
+                preparedTarget?.node?.let { runCatching { it.recycle() } }
+            }
+        } catch (t: Throwable) {
+            if (BuildConfig.DEBUG) Log.w(TAG, "inject error", t)
+            InjectionResult.Failed
         }
     }
 
     override fun isActiveTargetSensitive(): Boolean {
-        val candidates = findInjectionCandidates()
         return try {
-            val focusedTarget = candidates.firstOrNull { it.isFocused }
-            targetSafety(focusedTarget?.let { focusAndReadTarget(it, allowFocus = false) }) !=
-                InjectionTargetSafety.Safe
-        } finally {
-            candidates.forEach { it.recycle() }
+            val candidates = findInjectionCandidates()
+            try {
+                val focusedTarget = candidates.firstOrNull { it.isFocused }
+                targetSafety(focusedTarget?.let { focusAndReadTarget(it, allowFocus = false) }) !=
+                    InjectionTargetSafety.Safe
+            } finally {
+                candidates.forEach { runCatching { it.recycle() } }
+            }
+        } catch (t: Throwable) {
+            true
         }
     }
 
@@ -221,8 +283,6 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
         val node = target.node
         lastInsertionIssue = "La position du curseur n’est pas fournie par l’application. Touchez le champ ou utilisez un appui long → Coller."
         val updated = composeDirectSetText(
-            // Android may expose a placeholder as text with selection -1/-1.
-            // It is not user content and must neither block SET_TEXT nor be inserted with it.
             currentText = if (node.isShowingHintText) "" else node.text,
             selectionStart = node.textSelectionStart,
             selectionEnd = node.textSelectionEnd,
