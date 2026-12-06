@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-readonly llama_commit="1511ce3bc3f087376c8526b4ad07100bfabb277f"
+readonly llama_commit="1579b02545274244eb159d204218d8dfab37baf0"
+readonly llama_branch="v1.1.1"
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ndk_root="${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to NDK 28.2.13676358}"
 cmake_bin="${DICTAI_CMAKE:-cmake}"
-source_dir="${DICTAI_LLAMA_SOURCE_DIR:-$repo_root/.native-cache/llama.cpp-v0.1.2}"
+source_dir="${DICTAI_LLAMA_SOURCE_DIR:-$repo_root/.native-cache/llama.cpp-$llama_branch}"
 build_dir="${DICTAI_LLM_BUILD_DIR:-$repo_root/.native-cache/local-format-android}"
 bundle_dir="${DICTAI_LLM_BUNDLE_DIR:-$repo_root/app/src/main/jniLibs/arm64-v8a}"
 if [[ ! -d "$source_dir/.git" ]]; then
     mkdir -p "$(dirname "$source_dir")"
-    git clone --depth 1 --branch v0.1.2 https://github.com/ggml-org/llama.cpp.git "$source_dir"
+    git clone --depth 1 --branch "$llama_branch" https://github.com/ggml-org/llama.cpp.git "$source_dir"
 fi
 if [[ "$(git -C "$source_dir" rev-parse HEAD)" != "$llama_commit" ]] || [[ -n "$(git -C "$source_dir" status --porcelain --untracked-files=no)" ]]; then
     echo "llama.cpp source must be a clean checkout at $llama_commit" >&2
@@ -19,7 +20,18 @@ if ! grep -q '28.2.13676358' "$ndk_root/source.properties"; then
     echo "Expected Android NDK 28.2.13676358" >&2
     exit 1
 fi
-strip_tool="$ndk_root/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+host_prebuilt=""
+for candidate in "$ndk_root/toolchains/llvm/prebuilt/darwin-x86_64" "$ndk_root/toolchains/llvm/prebuilt/linux-x86_64" "$ndk_root/toolchains/llvm/prebuilt"/*; do
+    if [[ -x "$candidate/bin/llvm-strip" ]]; then
+        host_prebuilt="$candidate"
+        break
+    fi
+done
+if [[ -z "$host_prebuilt" ]]; then
+    echo "Android NDK host toolchain not found under $ndk_root" >&2
+    exit 1
+fi
+strip_tool="$host_prebuilt/bin/llvm-strip"
 stage_dir="$build_dir/verified-bundle"
 mkdir -p "$stage_dir"
 for variant in baseline arm82; do
@@ -46,5 +58,6 @@ ANDROID_NDK_HOME="$ndk_root" DICTAI_LLM_BUNDLE_DIR="$stage_dir" bash "$repo_root
 mkdir -p "$bundle_dir"
 install -m 0755 "$stage_dir/libdictai_llm.so" "$bundle_dir/libdictai_llm.so"
 install -m 0755 "$stage_dir/libdictai_llm_arm82.so" "$bundle_dir/libdictai_llm_arm82.so"
-install -m 0644 "$source_dir/LICENSE" "$repo_root/app/src/main/assets/local-format/llama-LICENSE.txt"
+mkdir -p "$repo_root/app/src/main/assets/licenses"
+install -m 0644 "$source_dir/LICENSE" "$repo_root/app/src/main/assets/licenses/llama-cpp-LICENSE.txt"
 printf 'Built isolated local formatters at llama.cpp %s: %s\n' "$llama_commit" "$bundle_dir"

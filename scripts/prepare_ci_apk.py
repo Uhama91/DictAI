@@ -13,13 +13,21 @@ with zipfile.ZipFile(apk) as archive:
         'NOTICE.txt',
         'sherpa-onnx-1.13.4-LICENSE.txt',
         'onnxruntime-1.27.0-LICENSE.txt',
+        'llama-cpp-LICENSE.txt',
     ]:
         assert 'assets/licenses/' + name in names
     assert 'assets/THIRD_PARTY_NOTICES.txt' in names
-    for name in ['libdictai_llm.so', 'libdictai_llm_arm82.so', 'liblitertlm_jni.so']:
-        assert 'lib/arm64-v8a/' + name not in names, 'Retired local LLM runtime must not be packaged'
-    for name in ['libtranscribe.so', 'libtranscribe_jni.so', 'libggml.so', 'libggml-base.so', 'libggml-cpu.so']:
-        assert 'lib/arm64-v8a/' + name in names, 'Missing local speech recognition runtime'
+    assert 'lib/arm64-v8a/liblitertlm_jni.so' not in names, 'Retired local LLM runtime must not be packaged'
+    for name in [
+        'libtranscribe.so',
+        'libtranscribe_jni.so',
+        'libggml.so',
+        'libggml-base.so',
+        'libggml-cpu.so',
+        'libdictai_llm.so',
+        'libdictai_llm_arm82.so',
+    ]:
+        assert 'lib/arm64-v8a/' + name in names, f'Missing local native runtime: {name}'
     assert not any(name.startswith('assets/local-format/') for name in names), 'Retired local formatting prompts must not be packaged'
 output = Path('dist')
 output.mkdir(exist_ok=True)

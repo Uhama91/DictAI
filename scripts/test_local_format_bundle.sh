@@ -3,7 +3,18 @@ set -euo pipefail
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 ndk_root="${ANDROID_NDK_HOME:?ANDROID_NDK_HOME must point to NDK 28.2.13676358}"
 bundle_dir="${DICTAI_LLM_BUNDLE_DIR:-$repo_root/app/src/main/jniLibs/arm64-v8a}"
-readelf="$ndk_root/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+host_prebuilt=""
+for candidate in "$ndk_root/toolchains/llvm/prebuilt/linux-x86_64" "$ndk_root/toolchains/llvm/prebuilt/darwin-x86_64" "$ndk_root/toolchains/llvm/prebuilt"/*; do
+    if [[ -x "$candidate/bin/llvm-readelf" ]]; then
+        host_prebuilt="$candidate"
+        break
+    fi
+done
+if [[ -z "$host_prebuilt" ]]; then
+    echo "llvm-readelf not found under $ndk_root/toolchains/llvm/prebuilt" >&2
+    exit 1
+fi
+readelf="$host_prebuilt/bin/llvm-readelf"
 libraries=(libdictai_llm.so libdictai_llm_arm82.so)
 if [[ -n "${DICTAI_LLM_LIBRARY_NAME:-}" ]]; then libraries=("$DICTAI_LLM_LIBRARY_NAME"); fi
 python3 - "$readelf" "$bundle_dir" "${libraries[@]}" <<'PY'

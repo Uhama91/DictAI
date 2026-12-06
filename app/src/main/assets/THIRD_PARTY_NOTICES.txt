@@ -86,6 +86,24 @@ https://openmdw.ai/license/
 The OpenMDW-1.1 license text is not reproduced in this notice. Refer to the
 official license URL above.
 
+llama.cpp v1.1.1
+----------------
+Source: https://github.com/ggml-org/llama.cpp/tree/1579b02545274244eb159d204218d8dfab37baf0
+Source tag/commit: v1.1.1 (1579b02545274244eb159d204218d8dfab37baf0)
+
+The bundled isolated local LLM formatting libraries (libdictai_llm.so and
+libdictai_llm_arm82.so) statically incorporate llama.cpp under the MIT License.
+The exact license text is included at assets/licenses/llama-cpp-LICENSE.txt.
+
+Liquid AI LFM3-1.7B GGUF model
+------------------------------
+The GGUF model (LFM3-1.7B-QAD-Q4_0.gguf) is never bundled in this APK. It is
+downloaded on demand by the user from LiquidAI/LFM3-1.7B-GGUF:
+https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF
+
+Use of the downloaded model is subject to the Liquid AI model license
+published at the repository URL above.
+
 Scope
 -----
 This file records the bundled native components and downloaded models known to

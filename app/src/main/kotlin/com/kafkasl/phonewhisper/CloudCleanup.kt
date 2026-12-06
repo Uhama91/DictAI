@@ -130,7 +130,7 @@ internal object StrictJson {
     fun extractOpenAiText(response: String): String? =
         extractStringAt(response, listOf("choices", "0", "message", "content"))?.let(::extractTextObject)
 
-    private fun extractTextObject(value: String): String? {
+    internal fun extractTextObject(value: String): String? {
         val parser = Parser(value)
         val obj = parser.objectValue() ?: return null
         if (!parser.finished() || obj.size != 1) return null

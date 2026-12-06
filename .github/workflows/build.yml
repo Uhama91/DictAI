@@ -37,6 +37,9 @@ jobs:
       - name: Run transcribe.cpp native bundle contract
         run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash scripts/test_transcribe_cpp_bundle.sh
 
+      - name: Run local LLM native bundle contract
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash scripts/test_local_format_bundle.sh
+
       - name: Run unit tests and build APK
         run: ./gradlew --no-daemon --max-workers=2 '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' testDebugUnitTest assembleDebug assembleDebugAndroidTest --stacktrace
 

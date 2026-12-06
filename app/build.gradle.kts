@@ -22,8 +22,8 @@ android {
     }
 
     androidResources { noCompress += listOf("gguf", "litertlm") }
-    // Keep the local ASR bundle; retired local LLM runtimes and prompts are never shipped.
-    packaging.jniLibs.excludes += setOf("**/libdictai_llm.so", "**/libdictai_llm_arm82.so", "**/liblitertlm_jni.so")
+    // Keep the local ASR and isolated LFM3 LLM bundles; retired LiteRT runtime is never shipped.
+    packaging.jniLibs.excludes += setOf("**/liblitertlm_jni.so")
 
     defaultConfig {
         applicationId = "com.uhama.whisperpin"
