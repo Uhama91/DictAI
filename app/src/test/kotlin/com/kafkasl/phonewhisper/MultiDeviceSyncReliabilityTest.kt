@@ -77,6 +77,14 @@ class MultiDeviceSyncReliabilityTest {
             "Mode local · appuyer pour connecter",
             SyncDiagnostic.summaryLabel(connected = false, status = "local", deviceCount = 0, lastSyncedAt = 0L),
         )
+        assertEquals(
+            "Mode local · appuyer pour connecter",
+            SyncDiagnostic.summaryLabel(connected = false, status = "synced", deviceCount = 0, lastSyncedAt = 0L),
+        )
+        assertTrue(
+            SyncDiagnostic.summaryLabel(connected = false, status = "data_error", deviceCount = 0, lastSyncedAt = 0L)
+                .contains("Erreur", ignoreCase = true),
+        )
         assertTrue(
             SyncDiagnostic.summaryLabel(connected = true, status = "synced", deviceCount = 3, lastSyncedAt = 1_700_000_000_000L)
                 .contains("3"),
@@ -96,25 +104,53 @@ class MultiDeviceSyncReliabilityTest {
     @Test fun `preference sync coordinator records sanitized lastErrorDetail and clears on disconnect`() {
         val app = RuntimeEnvironment.getApplication()
         val coordinator = PreferenceSyncCoordinator.get(app)
-        
-        assertNull(coordinator.lastErrorDetail())
-
-        val ex = java.io.IOException("Connection reset for Bearer secret-token-123 user@example.com")
-        coordinator.recordError("network_error", ex)
-
-        assertEquals("network_error", coordinator.status())
-        val detail = coordinator.lastErrorDetail()
-        assertNotNull(detail)
-        assertFalse("Diagnostic must never leak bearer token", detail!!.contains("secret-token-123"))
-        assertFalse("Diagnostic must never leak email", detail.contains("user@example.com"))
-
         coordinator.disconnect()
-        assertNull(coordinator.lastErrorDetail())
-        assertEquals("local", coordinator.status())
+        try {
+            assertNull(coordinator.lastErrorDetail())
+
+            val ex = java.io.IOException("Connection reset for Bearer secret-token-123 user@example.com")
+            coordinator.recordError("network_error", ex)
+
+            assertEquals("network_error", coordinator.status())
+            val detail = coordinator.lastErrorDetail()
+            assertNotNull(detail)
+            assertFalse("Diagnostic must never leak bearer token", detail!!.contains("secret-token-123"))
+            assertFalse("Diagnostic must never leak email", detail.contains("user@example.com"))
+
+            coordinator.disconnect()
+            assertNull(coordinator.lastErrorDetail())
+            assertEquals("local", coordinator.status())
+        } finally {
+            coordinator.disconnect()
+        }
+    }
+
+    @Test fun `coordinator notifies observers on repeated recordError calls with same status`() {
+        val app = RuntimeEnvironment.getApplication()
+        val coordinator = PreferenceSyncCoordinator.get(app)
+        coordinator.disconnect()
+        var notifications = 0
+        val observer = { notifications += 1 }
+        coordinator.observe(observer)
+        try {
+            coordinator.recordError("network_error", IOException("first failure sk-secret1"))
+            coordinator.recordError("network_error", IOException("second failure sk-secret2"))
+
+            assertEquals(2, notifications)
+            val detail = coordinator.lastErrorDetail()
+            assertNotNull(detail)
+            assertTrue("Should reflect second error", detail!!.contains("second failure"))
+            assertFalse("Must sanitize secret", detail.contains("sk-secret2"))
+        } finally {
+            coordinator.unobserve(observer)
+            coordinator.disconnect()
+        }
     }
 
     @Test fun `main activity renders and updates live sync summary label via coordinator observation`() {
         val app = RuntimeEnvironment.getApplication()
+        val coordinator = PreferenceSyncCoordinator.get(app)
+        coordinator.disconnect()
         val prefs = app.getSharedPreferences("whisperpin", Context.MODE_PRIVATE)
         prefs.edit().putBoolean("onb_complete", true).commit()
 
@@ -124,8 +160,8 @@ class MultiDeviceSyncReliabilityTest {
         try {
             val activity = controller.get()
             val root = activity.findViewById<android.view.ViewGroup>(android.R.id.content)
-            
-            fun texts(v: android.view.View): List<String> = when(v) {
+
+            fun texts(v: android.view.View): List<String> = when (v) {
                 is android.widget.TextView -> listOf(v.text.toString())
                 is android.view.ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }
                 else -> emptyList()
@@ -134,17 +170,17 @@ class MultiDeviceSyncReliabilityTest {
             var allTexts = texts(root)
             assertTrue("Should show local mode initially", allTexts.any { it.contains("Mode local") })
 
-            // Trigger error record on coordinator
-            val coordinator = PreferenceSyncCoordinator.get(app)
             coordinator.recordError("data_error", IllegalArgumentException("bad token secret-123"))
-            
-            // Allow looper to process callbacks/observations
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
 
             allTexts = texts(root)
             assertTrue("Should update live sync subtitle on error observation", allTexts.any { it.contains("Erreur") })
         } finally {
-            controller.destroy()
+            try {
+                controller.destroy()
+            } finally {
+                coordinator.disconnect()
+            }
         }
     }
 }
