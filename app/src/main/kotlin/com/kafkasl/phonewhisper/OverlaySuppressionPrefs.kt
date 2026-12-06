@@ -40,7 +40,7 @@ internal class OverlaySuppressionPrefs(context: Context) {
     val excludedPackages: Set<String>
         get() {
             val raw = prefs.getStringSet("excluded_packages", null)
-            return raw ?: OverlaySuppressionPolicy.DEFAULT_EXCLUDED_PACKAGES
+            return raw?.toSet() ?: OverlaySuppressionPolicy.DEFAULT_EXCLUDED_PACKAGES
         }
 
     fun setExcluded(packageName: String, excluded: Boolean) {

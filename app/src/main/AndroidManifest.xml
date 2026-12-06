@@ -105,12 +105,13 @@
 
         <activity
             android:name=".OverlayExcludedAppsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".OverlayQuickTileService"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@drawable/ic_mic"
             android:label="Pastille DictAI"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

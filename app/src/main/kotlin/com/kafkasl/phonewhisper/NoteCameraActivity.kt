@@ -122,6 +122,7 @@ class NoteCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onStart() {
         super.onStart()
         activeCount.incrementAndGet()
+        OverlaySuppressionBridge.notifyPrefsChanged()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -395,6 +396,7 @@ class NoteCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     override fun onStop() {
         super.onStop()
         activeCount.updateAndGet { if (it > 0) it - 1 else 0 }
+        OverlaySuppressionBridge.notifyPrefsChanged()
         // The scanner temporarily owns the foreground Activity. Keep this Activity as the owner
         // of its pending session until the scanner result arrives.
         if (scannerInFlight) return

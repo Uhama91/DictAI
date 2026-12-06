@@ -10,50 +10,78 @@ internal class OverlaySuppressionController(
 ) {
     private val prefs = OverlaySuppressionPrefs(context)
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var cameraActive = false
+    @Volatile private var stopped = false
+    @Volatile private var cameraActive = false
     private var lastDecision: SuppressionDecision? = null
 
     private val cameraMonitor = CameraActivityMonitor(context) { active ->
+        if (stopped) return@CameraActivityMonitor
         cameraActive = active
         evaluateAndDispatch()
     }
 
-    private val packageObserver: (String?) -> Unit = { pkg ->
-        evaluateAndDispatch()
+    private val packageObserver: (String?) -> Unit = { _ ->
+        if (!stopped) evaluateAndDispatch()
     }
 
     private val stateObserver: () -> Unit = {
-        evaluateAndDispatch()
+        if (!stopped) evaluateAndDispatch()
+    }
+
+    private val evaluateRunnable = Runnable {
+        if (!stopped) dispatchIfChanged()
     }
 
     init {
         OverlaySuppressionBridge.observeForegroundPackage(packageObserver)
         OverlaySuppressionBridge.observeStateChanges(stateObserver)
-        // Initial evaluation
-        evaluateAndDispatch()
+        lastDecision = computeDecision()
+    }
+
+    private fun computeDecision(): SuppressionDecision {
+        val state = OverlaySuppressionState(
+            manualHidden = prefs.manualHidden,
+            autoHideOnPermissionDialogs = prefs.autoHideOnPermissionDialogs,
+            autoHideOnCamera = prefs.autoHideOnCamera,
+            activeForegroundPackage = OverlaySuppressionBridge.currentForegroundPackage(),
+            ownPackageName = context.packageName,
+            cameraInUseByOtherApp = cameraActive,
+            ownCameraActive = NoteCameraActivity.isActive,
+            excludedPackages = prefs.excludedPackages
+        )
+        return OverlaySuppressionPolicy.evaluate(state)
+    }
+
+    fun currentDecision(): SuppressionDecision {
+        val decision = computeDecision()
+        lastDecision = decision
+        return decision
+    }
+
+    fun evaluateNow(): SuppressionDecision {
+        if (stopped) return lastDecision ?: computeDecision()
+        mainHandler.removeCallbacks(evaluateRunnable)
+        return dispatchIfChanged()
     }
 
     fun evaluateAndDispatch() {
-        mainHandler.post {
-            val state = OverlaySuppressionState(
-                manualHidden = prefs.manualHidden,
-                autoHideOnPermissionDialogs = prefs.autoHideOnPermissionDialogs,
-                autoHideOnCamera = prefs.autoHideOnCamera,
-                activeForegroundPackage = OverlaySuppressionBridge.currentForegroundPackage(),
-                ownPackageName = context.packageName,
-                cameraInUseByOtherApp = cameraActive,
-                ownCameraActive = false,
-                excludedPackages = prefs.excludedPackages
-            )
-            val decision = OverlaySuppressionPolicy.evaluate(state)
-            if (lastDecision != decision) {
-                lastDecision = decision
-                onDetachChanged(decision.shouldDetachWindow, decision.reasons)
-            }
+        if (stopped) return
+        mainHandler.removeCallbacks(evaluateRunnable)
+        mainHandler.post(evaluateRunnable)
+    }
+
+    private fun dispatchIfChanged(): SuppressionDecision {
+        val decision = computeDecision()
+        if (lastDecision != decision) {
+            lastDecision = decision
+            onDetachChanged(decision.shouldDetachWindow, decision.reasons)
         }
+        return decision
     }
 
     fun stop() {
+        stopped = true
+        mainHandler.removeCallbacksAndMessages(null)
         OverlaySuppressionBridge.unobserveForegroundPackage(packageObserver)
         OverlaySuppressionBridge.unobserveStateChanges(stateObserver)
         cameraMonitor.stop()

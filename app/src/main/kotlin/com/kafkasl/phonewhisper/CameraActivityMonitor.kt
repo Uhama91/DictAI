@@ -11,6 +11,7 @@ internal class CameraActivityMonitor(
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val busyCameraIds = mutableSetOf<String>()
+    @Volatile private var stopped = false
     private var cameraManager: CameraManager? = null
     private var callback: CameraManager.AvailabilityCallback? = null
 
@@ -21,17 +22,15 @@ internal class CameraActivityMonitor(
                 cameraManager = cm
                 val cb = object : CameraManager.AvailabilityCallback() {
                     override fun onCameraUnavailable(cameraId: String) {
-                        mainHandler.post {
-                            busyCameraIds.add(cameraId)
-                            notifyState()
-                        }
+                        if (stopped) return
+                        busyCameraIds.add(cameraId)
+                        notifyState()
                     }
 
                     override fun onCameraAvailable(cameraId: String) {
-                        mainHandler.post {
-                            busyCameraIds.remove(cameraId)
-                            notifyState()
-                        }
+                        if (stopped) return
+                        busyCameraIds.remove(cameraId)
+                        notifyState()
                     }
                 }
                 callback = cb
@@ -41,10 +40,13 @@ internal class CameraActivityMonitor(
     }
 
     private fun notifyState() {
+        if (stopped) return
         onExternalCameraActiveChanged(busyCameraIds.isNotEmpty())
     }
 
     fun stop() {
+        stopped = true
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching {
             val cm = cameraManager
             val cb = callback

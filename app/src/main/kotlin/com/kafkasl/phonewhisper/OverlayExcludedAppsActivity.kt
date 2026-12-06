@@ -1,69 +1,257 @@
 package com.kafkasl.phonewhisper
 
 import android.content.Intent
-import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
+import android.content.res.ColorStateList
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.os.Bundle
-import android.view.LayoutInflater
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.res.ResourcesCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.materialswitch.MaterialSwitch
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
-internal class OverlayExcludedAppsActivity : AppCompatActivity() {
+class OverlayExcludedAppsActivity : AppCompatActivity() {
+
+    private val palette: ThemePalette
+        get() = ThemeTokens.palette(this)
 
     private lateinit var prefs: OverlaySuppressionPrefs
-    private val appItems = mutableListOf<AppInfo>()
+    private lateinit var switchManual: MaterialSwitch
+    private lateinit var switchCamera: MaterialSwitch
+    private lateinit var switchPerms: MaterialSwitch
+    private lateinit var searchField: EditText
+    private lateinit var emptyView: TextView
+    private lateinit var recyclerView: RecyclerView
     private lateinit var adapter: AppAdapter
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val iconExecutor: ExecutorService = Executors.newFixedThreadPool(2)
+    private val iconCache = ConcurrentHashMap<String, Drawable>()
+    private val allApps = mutableListOf<AppInfo>()
+    private var syncingSwitches = false
+
+    private val bridgeObserver: () -> Unit = {
+        mainHandler.post {
+            if (!isFinishing && !isDestroyed) {
+                syncStateFromPrefs()
+            }
+        }
+    }
 
     data class AppInfo(
         val packageName: String,
         val appName: String,
-        val icon: Drawable?,
-        var excluded: Boolean
+        val resolveInfo: ResolveInfo,
+        var excluded: Boolean,
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = OverlaySuppressionPrefs(this)
-        setContentView(R.layout.activity_overlay_excluded_apps)
 
-        val rootBg = findViewById<View>(R.id.rootBg)
-        rootBg.background = NotebookBackgroundDrawable(this)
-
-        val titleView = findViewById<TextView>(R.id.titleView)
-        titleView.typeface = androidx.core.content.res.ResourcesCompat.getFont(this, R.font.caveat)
-
-        val switchManual = findViewById<MaterialSwitch>(R.id.switchManualHidden)
-        switchManual.isChecked = prefs.manualHidden
-        switchManual.setOnCheckedChangeListener { _, isChecked ->
-            prefs.manualHidden = isChecked
+        val padH = dp(20)
+        val padTop = dp(14)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = ViewGroup.LayoutParams(LP_MATCH, LP_MATCH)
+            background = NotebookBackgroundDrawable(this@OverlayExcludedAppsActivity)
+            setPadding(padH, padTop, padH, 0)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            view.setPadding(padH + bars.left, padTop + bars.top, padH + bars.right, bars.bottom)
+            insets
         }
 
-        val switchCamera = findViewById<MaterialSwitch>(R.id.switchAutoHideCamera)
-        switchCamera.isChecked = prefs.autoHideOnCamera
-        switchCamera.setOnCheckedChangeListener { _, isChecked ->
+        val backButton = TextView(this).apply {
+            text = "‹ Retour"
+            textSize = 17f
+            setTextColor(palette.green)
+            minHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { finish() }
+            layoutParams = LinearLayout.LayoutParams(LP_WRAP, LP_WRAP)
+        }
+        root.addView(backButton)
+
+        root.addView(TextView(this).apply {
+            text = "Masquage & apps exclues"
+            textSize = 32f
+            setTextColor(palette.ink)
+            ResourcesCompat.getFont(this@OverlayExcludedAppsActivity, R.font.caveat)?.let { typeface = it }
+            setPadding(0, dp(2), 0, dp(10))
+        })
+
+        val switchesCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(palette.surface)
+                setStroke(dp(1), palette.stroke)
+            }
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, LP_WRAP).apply {
+                bottomMargin = dp(14)
+            }
+        }
+
+        switchManual = styledSwitch("Masquer la pastille maintenant (manuel)") { isChecked ->
+            prefs.manualHidden = isChecked
+            OverlayQuickTileService.requestRefresh(this)
+            if (OverlayService.isRunning && Settings.canDrawOverlays(this)) {
+                runCatching {
+                    startForegroundService(
+                        Intent(this, OverlayService::class.java)
+                            .setAction(OverlayService.ACTION_REFRESH_SUPPRESSION)
+                    )
+                }
+            }
+        }
+        switchCamera = styledSwitch("Masquer quand la caméra tourne") { isChecked ->
             prefs.autoHideOnCamera = isChecked
         }
-
-        val switchPerms = findViewById<MaterialSwitch>(R.id.switchAutoHidePerms)
-        switchPerms.isChecked = prefs.autoHideOnPermissionDialogs
-        switchPerms.setOnCheckedChangeListener { _, isChecked ->
+        switchPerms = styledSwitch("Masquer sur les dialogues d'autorisation") { isChecked ->
             prefs.autoHideOnPermissionDialogs = isChecked
         }
 
-        val recyclerView = findViewById<RecyclerView>(R.id.recyclerViewApps)
-        recyclerView.layoutManager = LinearLayoutManager(this)
-        adapter = AppAdapter(appItems) { pkg, excluded ->
+        switchesCard.addView(switchManual)
+        switchesCard.addView(dividerLine())
+        switchesCard.addView(switchCamera)
+        switchesCard.addView(dividerLine())
+        switchesCard.addView(switchPerms)
+        root.addView(switchesCard)
+
+        root.addView(TextView(this).apply {
+            text = "Applications tierces (masquer la pastille au premier plan)"
+            textSize = 14f
+            setTextColor(palette.inkMuted)
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(dp(2), 0, dp(2), dp(8))
+        })
+
+        searchField = EditText(this).apply {
+            hint = "Rechercher une application…"
+            isSingleLine = true
+            maxLines = 1
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            textSize = 15f
+            minHeight = dp(48)
+            setTextColor(palette.ink)
+            setHintTextColor(palette.inkMuted)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(12).toFloat()
+                setColor(palette.surface)
+                setStroke(dp(1), palette.stroke)
+            }
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, LP_WRAP).apply {
+                bottomMargin = dp(8)
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: Editable?) {
+                    applyFilter()
+                }
+            })
+        }
+        root.addView(searchField)
+
+        emptyView = TextView(this).apply {
+            textSize = 15f
+            setTextColor(palette.inkMuted)
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(12), dp(20), dp(12), dp(12))
+            visibility = View.GONE
+        }
+        root.addView(emptyView)
+
+        adapter = AppAdapter { pkg, excluded ->
             prefs.setExcluded(pkg, excluded)
         }
-        recyclerView.adapter = adapter
+        recyclerView = RecyclerView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, 0, 1f)
+            layoutManager = LinearLayoutManager(this@OverlayExcludedAppsActivity)
+            clipToPadding = false
+            setPadding(0, dp(4), 0, dp(88))
+            adapter = this@OverlayExcludedAppsActivity.adapter
+        }
+        root.addView(recyclerView)
 
+        setContentView(root)
+        syncStateFromPrefs()
         loadInstalledApps()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        OverlaySuppressionBridge.observeStateChanges(bridgeObserver)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        syncStateFromPrefs()
+    }
+
+    override fun onStop() {
+        OverlaySuppressionBridge.unobserveStateChanges(bridgeObserver)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        iconExecutor.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun syncStateFromPrefs() {
+        syncingSwitches = true
+        try {
+            switchManual.isChecked = prefs.manualHidden
+            switchCamera.isChecked = prefs.autoHideOnCamera
+            switchPerms.isChecked = prefs.autoHideOnPermissionDialogs
+        } finally {
+            syncingSwitches = false
+        }
+        val excludedSet = prefs.excludedPackages
+        var changed = false
+        for (item in allApps) {
+            val nowExcluded = excludedSet.contains(item.packageName)
+            if (item.excluded != nowExcluded) {
+                item.excluded = nowExcluded
+                changed = true
+            }
+        }
+        if (changed) applyFilter()
     }
 
     private fun loadInstalledApps() {
@@ -75,52 +263,220 @@ internal class OverlayExcludedAppsActivity : AppCompatActivity() {
         val currentExcluded = prefs.excludedPackages
         val myPkg = packageName
 
-        val list = mutableListOf<AppInfo>()
-        for (resolve in resolveInfos) {
-            val pkg = resolve.activityInfo.packageName
-            if (pkg == myPkg) continue
-            val appName = resolve.loadLabel(pm).toString()
-            val icon = resolve.loadIcon(pm)
-            list.add(AppInfo(pkg, appName, icon, currentExcluded.contains(pkg)))
-        }
-        list.sortBy { it.appName.lowercase() }
+        val list = resolveInfos
+            .asSequence()
+            .filter { resolve ->
+                val pkg = resolve.activityInfo?.packageName
+                !pkg.isNullOrBlank() && pkg != myPkg
+            }
+            .distinctBy { it.activityInfo.packageName }
+            .map { resolve ->
+                val pkg = resolve.activityInfo.packageName
+                val appName = runCatching { resolve.loadLabel(pm)?.toString() }.getOrNull()
+                    ?.takeIf { it.isNotBlank() } ?: pkg
+                AppInfo(
+                    packageName = pkg,
+                    appName = appName,
+                    resolveInfo = resolve,
+                    excluded = currentExcluded.contains(pkg),
+                )
+            }
+            .sortedBy { it.appName.lowercase() }
+            .toList()
 
-        appItems.clear()
-        appItems.addAll(list)
-        adapter.notifyDataSetChanged()
+        allApps.clear()
+        allApps.addAll(list)
+        applyFilter()
     }
 
-    class AppAdapter(
-        private val items: List<AppInfo>,
-        private val onToggle: (String, Boolean) -> Unit
-    ) : RecyclerView.Adapter<AppAdapter.ViewHolder>() {
+    private fun applyFilter() {
+        val query = searchField.text?.toString()?.trim().orEmpty()
+        val filtered = if (query.isEmpty()) {
+            allApps.toList()
+        } else {
+            allApps.filter {
+                it.appName.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+        }
+        adapter.submitList(filtered)
+        if (filtered.isEmpty()) {
+            emptyView.text = if (allApps.isEmpty()) {
+                "Aucune application tierce détectée."
+            } else {
+                "Aucun résultat pour « $query »."
+            }
+            emptyView.visibility = View.VISIBLE
+        } else {
+            emptyView.visibility = View.GONE
+        }
+    }
 
-        class ViewHolder(view: View) : RecyclerView.ViewHolder(view) {
-            val iconView: ImageView = view.findViewById(R.id.appIcon)
-            val nameView: TextView = view.findViewById(R.id.appName)
-            val pkgView: TextView = view.findViewById(R.id.appPkg)
-            val switchView: MaterialSwitch = view.findViewById(R.id.appSwitch)
+    private fun styledSwitch(label: String, onChanged: (Boolean) -> Unit): MaterialSwitch =
+        MaterialSwitch(this).apply {
+            text = label
+            textSize = 15f
+            minHeight = dp(48)
+            setTextColor(palette.ink)
+            greenTint()
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, LP_WRAP)
+            setOnCheckedChangeListener { _, isChecked ->
+                if (!syncingSwitches) onChanged(isChecked)
+            }
         }
 
+    private fun dividerLine(): View = View(this).apply {
+        setBackgroundColor(palette.line)
+        layoutParams = LinearLayout.LayoutParams(LP_MATCH, dp(1)).apply {
+            topMargin = dp(4)
+            bottomMargin = dp(4)
+        }
+    }
+
+    private fun MaterialSwitch.greenTint() {
+        val colors = palette
+        val track = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf((colors.green and 0x00FFFFFF) or 0x99000000.toInt(), colors.raised),
+        )
+        val thumb = ColorStateList(
+            arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+            intArrayOf(colors.green, colors.inkMuted),
+        )
+        trackTintList = track
+        thumbTintList = thumb
+    }
+
+    private fun dp(value: Int) = ThemeTokens.dp(this, value)
+
+    private inner class AppAdapter(
+        private val onToggle: (String, Boolean) -> Unit,
+    ) : RecyclerView.Adapter<AppAdapter.ViewHolder>() {
+
+        private var items: List<AppInfo> = emptyList()
+
+        fun submitList(next: List<AppInfo>) {
+            items = next
+            notifyDataSetChanged()
+        }
+
+        inner class ViewHolder(
+            val row: LinearLayout,
+            val iconView: ImageView,
+            val nameView: TextView,
+            val pkgView: TextView,
+            val switchView: MaterialSwitch,
+        ) : RecyclerView.ViewHolder(row)
+
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ViewHolder {
-            val view = LayoutInflater.from(parent.context)
-                .inflate(R.layout.item_excluded_app, parent, false)
-            return ViewHolder(view)
+            val colors = palette
+            val card = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(colors.surface)
+                setStroke(dp(1), colors.stroke)
+            }
+            val rowBg = RippleDrawable(
+                ColorStateList.valueOf((colors.green and 0x00FFFFFF) or 0x33000000),
+                card,
+                null,
+            )
+            val row = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(10), dp(10), dp(10))
+                background = rowBg
+                isClickable = true
+                isFocusable = true
+                layoutParams = RecyclerView.LayoutParams(LP_MATCH, LP_WRAP).apply {
+                    bottomMargin = dp(8)
+                }
+            }
+            val iconView = ImageView(parent.context).apply {
+                contentDescription = null
+                layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                    marginEnd = dp(12)
+                }
+            }
+            val textCol = LinearLayout(parent.context).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LP_WRAP, 1f).apply {
+                    marginEnd = dp(8)
+                }
+            }
+            val nameView = TextView(parent.context).apply {
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(colors.ink)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            val pkgView = TextView(parent.context).apply {
+                textSize = 12f
+                setTextColor(colors.inkMuted)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
+            textCol.addView(nameView)
+            textCol.addView(pkgView)
+
+            val switchView = MaterialSwitch(parent.context).apply {
+                minWidth = dp(48)
+                minHeight = dp(48)
+                greenTint()
+            }
+            row.addView(iconView)
+            row.addView(textCol)
+            row.addView(switchView)
+            return ViewHolder(row, iconView, nameView, pkgView, switchView)
         }
 
         override fun onBindViewHolder(holder: ViewHolder, position: Int) {
             val item = items[position]
             holder.nameView.text = item.appName
             holder.pkgView.text = item.packageName
-            holder.iconView.setImageDrawable(item.icon)
+            holder.iconView.tag = item.packageName
+
+            val cached = iconCache[item.packageName]
+            if (cached != null) {
+                holder.iconView.setImageDrawable(cached)
+            } else {
+                holder.iconView.setImageDrawable(null)
+                val pm = packageManager
+                runCatching {
+                    iconExecutor.execute {
+                        if (isDestroyed || isFinishing) return@execute
+                        val loaded = runCatching { item.resolveInfo.loadIcon(pm) }.getOrNull()
+                            ?: runCatching { pm.getApplicationIcon(item.packageName) }.getOrNull()
+                        if (loaded != null) {
+                            iconCache[item.packageName] = loaded
+                        }
+                        mainHandler.post {
+                            if (!isDestroyed && !isFinishing && holder.iconView.tag == item.packageName) {
+                                holder.iconView.setImageDrawable(loaded)
+                            }
+                        }
+                    }
+                }
+            }
+
             holder.switchView.setOnCheckedChangeListener(null)
             holder.switchView.isChecked = item.excluded
+            holder.switchView.contentDescription = "Masquer la pastille dans ${item.appName}"
             holder.switchView.setOnCheckedChangeListener { _, isChecked ->
                 item.excluded = isChecked
                 onToggle(item.packageName, isChecked)
             }
+            holder.row.setOnClickListener {
+                holder.switchView.toggle()
+            }
         }
 
-        override fun getItemCount() = items.size
+        override fun getItemCount(): Int = items.size
+    }
+
+    companion object {
+        private const val LP_MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val LP_WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
 }

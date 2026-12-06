@@ -1,10 +1,11 @@
 package com.kafkasl.phonewhisper
 
-import android.os.Build
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.provider.Settings
 
 internal class OverlayQuickTileService : TileService() {
 
@@ -20,17 +21,11 @@ internal class OverlayQuickTileService : TileService() {
         prefs.manualHidden = newHidden
         updateTileState()
 
-        if (Settings.canDrawOverlays(this)) {
+        if (Settings.canDrawOverlays(this) && (OverlayService.isRunning || !newHidden)) {
             val intent = Intent(this, OverlayService::class.java).apply {
                 action = OverlayService.ACTION_REFRESH_SUPPRESSION
             }
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-            }
+            runCatching { startForegroundService(intent) }
         }
     }
 
@@ -40,9 +35,18 @@ internal class OverlayQuickTileService : TileService() {
         val hidden = prefs.manualHidden
         tile.state = if (hidden) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
         tile.label = "Pastille DictAI"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (hidden) "Masquée" else "Active"
-        }
+        tile.subtitle = if (hidden) "Masquée" else "Active"
         tile.updateTile()
+    }
+
+    companion object {
+        fun requestRefresh(context: Context) {
+            runCatching {
+                requestListeningState(
+                    context,
+                    ComponentName(context, OverlayQuickTileService::class.java)
+                )
+            }
+        }
     }
 }

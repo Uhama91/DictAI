@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 
 class WhisperAccessibilityService : AccessibilityService(), InjectionController {
     internal var lastInsertionIssue: String? = null
@@ -32,12 +33,21 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
             runCatching {
-                event.packageName?.toString()?.let { pkg ->
-                    OverlaySuppressionBridge.onForegroundPackage(pkg)
-                }
+                val pkg = event.packageName?.toString()?.takeIf { it.isNotBlank() } ?: return@runCatching
+                if (shouldIgnoreForegroundEvent(pkg, event.windowId)) return@runCatching
+                OverlaySuppressionBridge.onForegroundPackage(pkg)
             }
         }
     }
+
+    internal fun shouldIgnoreForegroundEvent(packageName: String, windowId: Int): Boolean {
+        if (packageName.contains("inputmethod", ignoreCase = true) || packageName == "com.android.systemui") {
+            return true
+        }
+        val windowType = windows?.firstOrNull { it.id == windowId }?.type
+        return windowType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+    }
+
     override fun onInterrupt() {}
 
     override fun onDestroy() {
@@ -53,6 +63,7 @@ class WhisperAccessibilityService : AccessibilityService(), InjectionController 
     private fun clearConnection() {
         if (connected === this) connected = null
         InjectionGateway.unregister(this)
+        OverlaySuppressionBridge.onForegroundPackage(null)
     }
 
     override fun inject(text: String): InjectionResult {

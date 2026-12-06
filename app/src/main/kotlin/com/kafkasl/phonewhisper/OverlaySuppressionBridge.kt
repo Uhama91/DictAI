@@ -3,13 +3,21 @@ package com.kafkasl.phonewhisper
 import java.util.concurrent.CopyOnWriteArraySet
 
 internal object OverlaySuppressionBridge {
+    @Volatile
     private var currentPackage: String? = null
     private val packageListeners = CopyOnWriteArraySet<(String?) -> Unit>()
     private val stateListeners = CopyOnWriteArraySet<() -> Unit>()
 
     fun onForegroundPackage(packageName: String?) {
-        if (packageName != currentPackage) {
-            currentPackage = packageName
+        val changed = synchronized(this) {
+            if (packageName != currentPackage) {
+                currentPackage = packageName
+                true
+            } else {
+                false
+            }
+        }
+        if (changed) {
             for (listener in packageListeners) {
                 runCatching { listener(packageName) }
             }
@@ -41,7 +49,9 @@ internal object OverlaySuppressionBridge {
     }
 
     fun resetForTests() {
-        currentPackage = null
+        synchronized(this) {
+            currentPackage = null
+        }
         packageListeners.clear()
         stateListeners.clear()
     }
