@@ -3,7 +3,7 @@ import Foundation
 public enum NoteMerge {
     public static func merge(local: SyncDocument, remote: [SyncDocument], actor: String) throws -> SyncDocument {
         let documents = [local] + remote
-        for document in documents { try document.validateContent() }
+        for document in documents { try document.validateIncomingContent() }
         var merged = local
         for document in remote { merged = try merged.merging(document) }
         var values = merged.values
@@ -45,7 +45,7 @@ public enum NoteMerge {
         }
         var result = try merged.recording(values, actor: actor)
         for (id, receipt) in forced { result.entries["deletion:" + id] = SyncEntry(value: receipt.canonical, stamp: result.entries["note:" + id]!.stamp) }
-        try result.validateContent()
+        try result.validateIncomingContent()
         return result
     }
     private static func dominates(_ first: SyncEntry, _ second: SyncEntry) throws -> Bool {

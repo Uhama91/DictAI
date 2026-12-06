@@ -42,12 +42,12 @@ import DictAICore
         try FileManager.default.createDirectory(at: path.appendingPathComponent("images"), withIntermediateDirectories: true)
         let file = path.appendingPathComponent("library.json")
         let incoming = FileManager.default.fileExists(atPath: file.path) ? try SyncDocument.decode(Data(contentsOf: file)) : SyncDocument()
-        try incoming.validateContent()
+        try incoming.validateIncomingContent()
         generation = UUID(); scope = name; document = incoming; selectedNote = nil; selectedFolder = nil
         history.load(directory: path)
     }
     func commit(_ incoming: SyncDocument, notify: Bool = true) throws {
-        try incoming.validateContent()
+        try incoming.validateIncomingContent()
         let file = directory.appendingPathComponent("library.json")
         // Never publish an in-memory state unless the atomic write succeeded.
         try JSONEncoder().encode(incoming).write(to: file, options: .atomic)
@@ -55,7 +55,12 @@ import DictAICore
         if notify { onEdit?() }
     }
     func perform(_ action: () throws -> Void) { do { try action() } catch { self.error = error.localizedDescription } }
-    func setPreference(_ key: String, _ value: String) { perform { try commit(document.setting("pref:" + key, value: value, actor: actor)) } }
+    func setPreference(_ key: String, _ value: String) {
+        perform {
+            try PreferenceContract.validate(key: "pref:" + key, value: value)
+            try commit(document.setting("pref:" + key, value: value, actor: actor))
+        }
+    }
     @discardableResult func createNote(text: String = "", folder: String? = nil) throws -> Note {
         var note = Note(text: text, folderId: folder)
         if !text.isEmpty { note.title = TextLimit.prefix(text.split(separator: "\n").first.map(String.init) ?? "Nouvelle note", utf16: 70) }

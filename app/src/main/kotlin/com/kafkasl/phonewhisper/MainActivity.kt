@@ -33,6 +33,8 @@ class MainActivity : AppCompatActivity() {
     private var updateBannerContainer: LinearLayout? = null
     private var displayedUpdate: AppUpdate? = null
     private var updateStatusSubtitle: TextView? = null
+    private var syncStatusSubtitle: TextView? = null
+    private val syncStatusObserver = { syncStatusSubtitle?.text = SyncDiagnostic.summaryLabel(PreferenceSyncCoordinator.get(this)) }
     private val updatedVersion = { refreshAppUpdates() }
 
     private val palette: ThemePalette
@@ -40,13 +42,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        PreferenceSyncCoordinator.get(this).observeData(synchronizedData)
+        PreferenceSyncCoordinator.get(this).apply { observe(syncStatusObserver); observeData(synchronizedData) }
         appUpdates.observe(updatedVersion)
         refreshAppUpdates()
+        syncStatusObserver()
     }
 
     override fun onStop() {
-        PreferenceSyncCoordinator.get(this).unobserveData(synchronizedData)
+        PreferenceSyncCoordinator.get(this).apply { unobserve(syncStatusObserver); unobserveData(synchronizedData) }
         appUpdates.unobserve(updatedVersion)
         super.onStop()
     }
@@ -118,6 +121,7 @@ class MainActivity : AppCompatActivity() {
         updateBannerContainer = null
         displayedUpdate = null
         updateStatusSubtitle = null
+        syncStatusSubtitle = null
 
         val root = when (screen) {
             Screen.HOME -> buildHomePage()
@@ -141,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }
         refresh()
         refreshAppUpdates()
+        syncStatusObserver()
     }
 
     private fun refreshAppUpdates() {
@@ -317,7 +322,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(sectionHeader("Mes appareils"))
         root.addView(settingsRow("Compte et synchronisation", "Partager vocabulaire, préférences, dossiers et notes") {
             startActivity(Intent(this, AccountSyncActivity::class.java))
-        })
+        }.also { syncStatusSubtitle = it.findViewWithTag("subtitle") })
         root.addView(sectionHeader("Installation"))
 
         root.addView(settingsRow("Assistant d'installation", "Configurer et vérifier les permissions") {

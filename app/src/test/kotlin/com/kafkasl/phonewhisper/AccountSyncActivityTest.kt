@@ -94,4 +94,50 @@ class AccountSyncActivityTest {
         is ViewGroup -> (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
         else -> emptyList()
     }
+    @Test fun `account sync activity displays diagnostic card and copies to clipboard on button click`() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("dictai_sync_status", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("status", "network_error").putString("last_error_detail", "Réseau indisponible: [sanitized]").commit()
+
+        val controller = Robolectric.buildActivity(AccountSyncActivity::class.java).create().resume()
+        try {
+            val activity = controller.get()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            val allTexts = mutableListOf<String>()
+            var copyButton: android.view.View? = null
+            fun collect(v: View) {
+                if (v is TextView) allTexts.add(v.text.toString())
+                if (v is com.google.android.material.button.MaterialButton && v.text.toString().contains("Copier")) copyButton = v
+                if (v is ViewGroup) for (i in 0 until v.childCount) collect(v.getChildAt(i))
+            }
+            collect(root)
+            assertTrue(allTexts.any { t -> t.contains("Réseau indisponible") })
+            assertNotNull(copyButton)
+
+            copyButton!!.performClick()
+            val clipboard = activity.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clipText = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+            assertEquals("Réseau indisponible: [sanitized]", clipText)
+        } finally {
+            prefs.edit().clear().commit()
+            controller.destroy()
+        }
+    }
+
+    @Test fun `account sync activity keeps diagnostic card visible during transient pending retry`() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("dictai_sync_status", android.content.Context.MODE_PRIVATE)
+        prefs.edit().putString("status", "pending").putString("last_error_detail", "Erreur de données: bad").commit()
+
+        val controller = Robolectric.buildActivity(AccountSyncActivity::class.java).create().resume()
+        try {
+            val root = controller.get().findViewById<ViewGroup>(android.R.id.content)
+            val allTexts = texts(root)
+            assertTrue("Diagnostic detail should stay visible during pending retry", allTexts.any { it.contains("Erreur de données: bad") })
+            assertTrue("Copy diagnostic button should stay visible during pending retry", allTexts.any { it.contains("Copier le diagnostic") })
+        } finally {
+            prefs.edit().clear().commit()
+            controller.destroy()
+        }
+    }
 }

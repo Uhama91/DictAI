@@ -150,11 +150,23 @@ extension SyncDocument {
         return result
     }
     public func validateContent() throws {
+        try validateContent(allowForwardCompatPrefs: false)
+    }
+
+    public func validateIncomingContent() throws {
+        try validateContent(allowForwardCompatPrefs: true)
+    }
+
+    private func validateContent(allowForwardCompatPrefs: Bool) throws {
         try validate()
         for (key, entry) in entries {
             let kind = String(key.prefix(while: { $0 != ":" }))
             guard ["note", "folder", "asset", "deletion"].contains(kind) else {
-                try PreferenceContract.validate(key: key, value: entry.value)
+                if allowForwardCompatPrefs {
+                    try PreferenceContract.validateIncoming(key: key, value: entry.value)
+                } else {
+                    try PreferenceContract.validate(key: key, value: entry.value)
+                }
                 continue
             }
             let id = String(key.dropFirst(kind.count + 1))

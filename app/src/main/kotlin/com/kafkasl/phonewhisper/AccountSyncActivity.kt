@@ -71,6 +71,30 @@ class AccountSyncActivity : AppCompatActivity() {
             setTypeface(typeface, android.graphics.Typeface.BOLD)
         })
         card.addView(body(statusLabel(session != null), 14f))
+        val errorDetail = coordinator.lastErrorDetail()
+        if (!errorDetail.isNullOrBlank()) {
+            val diagCard = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat(); setColor(palette.bg); setStroke(dp(1), palette.stroke)
+                }
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); bottomMargin = dp(6) }
+            }
+            diagCard.addView(TextView(this).apply {
+                text = errorDetail
+                textSize = 13f
+                setTextColor(palette.ink)
+            })
+            diagCard.addView(button("Copier le diagnostic", primary = false) {
+                DictationClipboard.copy(this@AccountSyncActivity, errorDetail)
+                Toast.makeText(this@AccountSyncActivity, "Diagnostic copié dans le presse-papier", Toast.LENGTH_SHORT).show()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) }
+            })
+            card.addView(diagCard)
+        }
+
         if (session == null) {
             card.addView(body("En vous connectant, les préférences, dossiers et notes de cet appareil seront partagés avec le compte choisi.", 14f))
             card.addView(button("Se connecter avec Google") {
