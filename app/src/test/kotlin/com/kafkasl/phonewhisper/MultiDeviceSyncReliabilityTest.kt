@@ -29,7 +29,7 @@ class MultiDeviceSyncReliabilityTest {
         val remote = SyncDocument(emptyMap()).record(
             mapOf(
                 "pref:formatting_engine" to "local",
-                "pref:cloud_cleanup_model" to "gpt-5-4-nano",
+                "pref:cloud_cleanup_model" to "lfm3-future-model",
                 "pref:future_postprocess_flag" to "enabled",
                 "pref:dictation_language" to "en",
                 SyncVocabulary.entries("poco => Poco F7").keys.single() to "poco => Poco F7",
@@ -46,6 +46,12 @@ class MultiDeviceSyncReliabilityTest {
         // Forward-compatible remote entries MUST be preserved in the CRDT so the tablet does not wipe them.
         assertEquals("enabled", merged.liveValues()["pref:future_postprocess_flag"])
         assertEquals("local", merged.liveValues()["pref:formatting_engine"])
+        assertEquals("lfm3-future-model", merged.liveValues()["pref:cloud_cleanup_model"])
+
+        val captured = store.captureLocal()
+        assertEquals("lfm3-future-model", captured.liveValues()["pref:cloud_cleanup_model"])
+        assertEquals("local", captured.liveValues()["pref:formatting_engine"])
+        assertEquals("enabled", captured.liveValues()["pref:future_postprocess_flag"])
     }
 
     @Test fun `secret-like preference keys remain strictly rejected even from remote replicas`() {
@@ -63,8 +69,9 @@ class MultiDeviceSyncReliabilityTest {
         val httpMsg = SyncDiagnostic.formatError(SyncHttpException(401))
         assertTrue(httpMsg.contains("401"))
 
-        val ioMsg = SyncDiagnostic.formatError(IOException("Connection reset for Bearer secret-token-123"))
-        assertFalse("Diagnostic must never leak raw bearer tokens", ioMsg.contains("secret-token-123"))
+        val ioMsg = SyncDiagnostic.formatError(IOException("Connection reset for Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig user@example.com"))
+        assertFalse("Diagnostic must never leak raw bearer tokens", ioMsg.contains("eyJhbGciOiJIUzI1NiJ9"))
+        assertFalse("Diagnostic must never leak emails", ioMsg.contains("user@example.com"))
 
         assertEquals(
             "Mode local · appuyer pour connecter",

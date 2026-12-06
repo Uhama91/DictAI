@@ -41,7 +41,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         applyingDocument?.let { return it }
         val before = current()
         val document = content.recordDeletions(before, before.record(snapshot(before), actor))
-        validateDocument(document, allowForwardCompatPrefs = false)
+        validateDocument(document, allowForwardCompatPrefs = true)
         persistCurrent(document)
         return document
     }
@@ -155,11 +155,16 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
             require(SyncPreferenceContract.isValidRemotePrefValue(engineValue)) { "Invalid local formatting engine value" }
             put("pref:formatting_engine", engineValue)
         }
-        // Preserve any existing forward-compatible remote pref keys from before so an older local device never treats them as deleted.
+        // Preserve any existing forward-compatible or unsupported enum preference keys from before so an older local device never treats them as deleted or overwrites them.
         for ((k, entry) in before.entries) {
-            if (k.startsWith("pref:") && k !in synchronizedPreferences.map { it } && entry.value != null) {
+            if (k.startsWith("pref:") && entry.value != null) {
                 val prefName = k.removePrefix("pref:")
-                if (SyncPreferenceContract.isValidPrefName(prefName) && !stored.containsKey(prefName)) {
+                val isUnsupportedOrForward = k !in synchronizedPreferences || (
+                    prefName == "cloud_cleanup_model" && entry.value !in CloudModelCatalog.all.map { it.preferenceValue }
+                ) || (
+                    prefName == "formatting_engine" && entry.value !in setOf("cloud", "off")
+                )
+                if (isUnsupportedOrForward && SyncPreferenceContract.isValidPrefName(prefName)) {
                     put(k, entry.value!!)
                 }
             }
@@ -225,7 +230,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
                                 "pref:number_style" -> value in NumberStyle.entries.map { it.name }
                                 "pref:theme_mode" -> value in ThemeMode.entries.map { it.preferenceValue }
                                 "pref:formatting_engine" -> value in setOf("cloud", "off", "local")
-                                "pref:cloud_cleanup_model" -> value in CloudModelCatalog.all.map { it.preferenceValue }
+                                "pref:cloud_cleanup_model" -> value in CloudModelCatalog.all.map { it.preferenceValue } || allowForwardCompatPrefs
                                 "pref:selected_format" -> value in builtins || isFormatId(value)
                                 else -> value == "true" || value == "false"
                             }
