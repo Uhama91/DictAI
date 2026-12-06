@@ -26,4 +26,7 @@ internal object SyncDiagnostic {
             else -> "Synchronisation en cours..."
         }
     }
+
+    fun summaryLabel(coord: PreferenceSyncCoordinator): String =
+        summaryLabel(coord.currentSession() != null, coord.status(), coord.deviceCount(), coord.lastSyncedAt())
 }

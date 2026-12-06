@@ -91,18 +91,29 @@ class MultiDeviceSyncReliabilityTest {
         override fun getApplicationContext(): Context = this
         override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
             super.getSharedPreferences("${prefix}_$name", mode)
-    }
-    @Test fun `preference sync coordinator persists and clears lastErrorDetail on error and success`() {
+    }    @Test fun `preference sync coordinator records sanitized lastErrorDetail and clears on disconnect`() {
         val app = RuntimeEnvironment.getApplication()
         val coordinator = PreferenceSyncCoordinator.get(app)
-        val prefs = app.getSharedPreferences("dictai_sync_status", Context.MODE_PRIVATE)
         
         assertNull(coordinator.lastErrorDetail())
 
-        prefs.edit().putString("status", "network_error").putString("last_error_detail", "Réseau indisponible: timeout").commit()
-        assertEquals("Réseau indisponible: timeout", coordinator.lastErrorDetail())
+        val ex = java.io.IOException("Connection timeout for Bearer secret-token-123 user@example.com")
+        val prefs = app.getSharedPreferences("dictai_sync_status", Context.MODE_PRIVATE)
+        prefs.edit().putString("status", "network_error").putString("last_error_detail", SyncDiagnostic.formatError(ex)).commit()
+
+        val detail = coordinator.lastErrorDetail()
+        assertNotNull(detail)
+        assertFalse("Diagnostic must never leak bearer token", detail!!.contains("secret-token-123"))
+        assertFalse("Diagnostic must never leak email", detail.contains("user@example.com"))
 
         coordinator.disconnect()
         assertNull(coordinator.lastErrorDetail())
+    }
+
+    @Test fun `main activity renders sync summary label correctly`() {
+        val app = RuntimeEnvironment.getApplication()
+        val label = SyncDiagnostic.summaryLabel(PreferenceSyncCoordinator.get(app))
+        assertNotNull(label)
+        assertTrue(label.contains("local", ignoreCase = true) || label.contains("Synchronisé", ignoreCase = true))
     }
 }

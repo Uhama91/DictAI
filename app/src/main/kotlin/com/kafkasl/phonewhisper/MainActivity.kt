@@ -1,5 +1,7 @@
 package com.kafkasl.phonewhisper
+
 // Modified from Phone Whisper by kafkasl for DictAI; see repository NOTICE.
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,6 +25,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.radiobutton.MaterialRadioButton
 class MainActivity : AppCompatActivity() {
     private enum class Screen { HOME, DICTATION, FORMATTING, PREFERENCES }
+
     private var screen = Screen.HOME
     private var contentScroll: ScrollView? = null
     private val synchronizedData = { renderScreen(contentScroll?.scrollY ?: 0) }
@@ -30,20 +33,18 @@ class MainActivity : AppCompatActivity() {
     private var updateBannerContainer: LinearLayout? = null
     private var displayedUpdate: AppUpdate? = null
     private var updateStatusSubtitle: TextView? = null
-    private val syncStatusObserver = { refreshSyncStatus() }
-    private fun refreshSyncStatus() {
-        val coord = PreferenceSyncCoordinator.get(this)
-        syncStatusSubtitle?.text = SyncDiagnostic.summaryLabel(coord.currentSession() != null, coord.status(), coord.deviceCount(), coord.lastSyncedAt())
-    }
+
+    private fun refreshSyncStatus() { syncStatusSubtitle?.text = SyncDiagnostic.summaryLabel(PreferenceSyncCoordinator.get(this)) }
     private var syncStatusSubtitle: TextView? = null
     private val updatedVersion = { refreshAppUpdates() }
+
     private val palette: ThemePalette
         get() = ThemeTokens.palette(this)
+
     override fun onStart() {
         super.onStart()
         val coord = PreferenceSyncCoordinator.get(this)
-        coord.observe(syncStatusObserver)
-        coord.observeData(synchronizedData)
+        coord.observe(synchronizedData)
         appUpdates.observe(updatedVersion)
         refreshAppUpdates()
         refreshSyncStatus()
@@ -51,8 +52,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         val coord = PreferenceSyncCoordinator.get(this)
-        coord.unobserve(syncStatusObserver)
-        coord.unobserveData(synchronizedData)
+        coord.unobserve(synchronizedData)
         appUpdates.unobserve(updatedVersion)
         super.onStop()
     }

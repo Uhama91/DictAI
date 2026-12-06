@@ -40,6 +40,13 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
     private val syncExecutor = Executors.newSingleThreadExecutor { task -> Thread(task, "DictAI sync").apply { isDaemon = true } }
     private val directSyncRunning = java.util.concurrent.atomic.AtomicBoolean(false)
     private val rerunRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    fun lastErrorDetail(): String? = state.getString("last_error_detail", null)
+    private fun recordError(status: String, error: Throwable) {
+        val detail = SyncDiagnostic.formatError(error)
+        state.edit().putString("last_error_detail", detail).commit()
+        setStatus(status)
+    }
     private var local: Pair<String, PreferenceSyncStore>? = null
     private var applyingRemote = false
     private var initialized = false
@@ -54,7 +61,7 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
                     setStatus("pending")
                     main.removeCallbacks(debounce)
                     main.postDelayed(debounce, 1500)
-                } catch (_: Exception) { setStatus("data_error") }
+                } catch (e: Exception) { onMain { recordError("data_error", e) } }
             }
         }
     }
@@ -64,7 +71,6 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
     fun status(): String = state.getString("status", "local") ?: "local"
     fun lastSyncedAt(): Long = state.getLong("last_sync", 0)
     fun deviceCount(): Int = state.getInt("devices", 0)
-    fun lastErrorDetail(): String? = state.getString("last_error_detail", null)
 
     fun initialize() {
         if (initialized) return
@@ -75,7 +81,7 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
         folders.registerOnSharedPreferenceChangeListener(preferenceListener)
         if (available) {
             try { if (account.session() != null) { schedulePeriodic(); requestSync() } }
-            catch (_: Exception) { setStatus("reconnect") }
+            catch (e: Exception) { recordError("reconnect", e) }
         }
     }
     fun observe(observer: () -> Unit) { observers += observer }
@@ -104,7 +110,7 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
         val generation = account.generation()
         val attempt = try { account.attempt() } catch (_: Exception) { null } ?: return
         val code = try { auth.callbackCode(callback, attempt, System.currentTimeMillis()) }
-        catch (_: Exception) { setStatus("login_error"); return }
+        catch (e: Exception) { recordError("login_error", e); return }
         if (!account.clearAttempt(generation)) return
         setStatus("connecting")
         loginExecutor.execute {
@@ -117,11 +123,11 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
                         requestSync()
                     }
                 }
-            } catch (_: Exception) { onMain { if (account.generation() == generation) setStatus("login_error") } }
+            } catch (e: Exception) { onMain { if (account.generation() == generation) recordError("login_error", e) } }
         }
     }
     fun disconnect() {
-        val old = try { currentSession() } catch (_: Exception) { null }
+        val old = currentSession()
         account.disconnect()
         local = null
         main.removeCallbacks(debounce)
@@ -139,8 +145,8 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
     fun runSync(): Boolean = synchronized(networkLock) {
         val config = AccountSyncConfiguration.installed() ?: return true
         val generation = account.generation()
-        var session = try { account.session() } catch (_: Exception) {
-            onMain { if (account.generation() == generation) setStatus("reconnect") }; return true
+        var session = try { account.session() } catch (e: Exception) {
+            onMain { if (account.generation() == generation) recordError("reconnect", e) }; return true
         } ?: return true
         val auth = SupabaseAccountAuth(config.url, config.key)
         fun current() = account.generation() == generation && currentSession()?.userId == session.userId
@@ -210,25 +216,13 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
             true
         } catch (_: AccountChanged) { true }
         catch (e: SyncHttpException) {
-            val detail = SyncDiagnostic.formatError(e)
-            onMain { if (current()) {
-                state.edit().putString("last_error_detail", detail).commit()
-                setStatus(if (e.code == 401 || e.code == 403) "reconnect" else "network_error")
-            } }
+            onMain { if (current()) recordError(if (e.code == 401 || e.code == 403) "reconnect" else "network_error", e) }
             e.code < 500 && e.code != 429
         } catch (e: IOException) {
-            val detail = SyncDiagnostic.formatError(e)
-            onMain { if (current()) {
-                state.edit().putString("last_error_detail", detail).commit()
-                setStatus("network_error")
-            } }
+            onMain { if (current()) recordError("network_error", e) }
             false
         } catch (e: Exception) {
-            val detail = SyncDiagnostic.formatError(e)
-            onMain { if (current()) {
-                state.edit().putString("last_error_detail", detail).commit()
-                setStatus("data_error")
-            } }
+            onMain { if (current()) recordError("data_error", e) }
             true
         }
     }
@@ -255,9 +249,11 @@ internal class PreferenceSyncCoordinator private constructor(context: Context) {
                     while (rerunRequested.getAndSet(false)) {
                         val ok = runSync()
                         if (!ok) {
-                            val request = OneTimeWorkRequestBuilder<PreferenceSyncWorker>().setConstraints(networkConstraints())
-                                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).addTag(WORK_TAG).build()
-                            try { WorkManager.getInstance(app).enqueueUniqueWork(WORK_ONCE, ExistingWorkPolicy.APPEND_OR_REPLACE, request) } catch (_: Exception) {}
+                            try {
+                                val request = OneTimeWorkRequestBuilder<PreferenceSyncWorker>().setConstraints(networkConstraints())
+                                    .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).addTag(WORK_TAG).build()
+                                WorkManager.getInstance(app).enqueueUniqueWork(WORK_ONCE, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
+                            } catch (_: Exception) {}
                         }
                     }
                 } finally {
