@@ -80,13 +80,13 @@ final class SupabaseClient {
             total = count
             for row in rows {
                 try require(isUUID(row.device_id) && actors.insert(row.device_id).inserted, "Identifiant distant invalide.")
-                try row.document.validateContent(); documents.append(row.document)
+                try row.document.validateIncomingContent(); documents.append(row.document)
             }
         } while documents.count < total!
         return documents
     }
     func publish(_ document: SyncDocument, actor: String, account: AccountSession) async throws {
-        try document.validateContent()
+        try document.validateIncomingContent()
         struct Body: Encodable { let user_id: String; let device_id: String; let document: SyncDocument }
         _ = try await request("rest/v1/dictai_preference_replicas", query: [.init(name: "on_conflict", value: "user_id,device_id")], token: account.accessToken,
             method: "POST", body: JSONEncoder().encode(Body(user_id: account.userId, device_id: actor, document: document)), headers: ["Prefer": "resolution=merge-duplicates,return=minimal"])

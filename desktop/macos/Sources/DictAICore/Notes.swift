@@ -180,4 +180,36 @@ extension SyncDocument {
             }
         }
     }
+
+    public func validateIncomingContent() throws {
+        try validate()
+        for (key, entry) in entries {
+            let kind = String(key.prefix(while: { $0 != ":" }))
+            guard ["note", "folder", "asset", "deletion"].contains(kind) else {
+                try PreferenceContract.validateIncoming(key: key, value: entry.value)
+                continue
+            }
+            let id = String(key.dropFirst(kind.count + 1))
+            try require(isUUID(id), "Identifiant de contenu invalide.")
+            switch (kind, entry.value) {
+            case ("note", .some(let raw)):
+                let note = try Note.decode(raw)
+                try require(note.id == id && note._seen.values.allSatisfy { $0 < entry.stamp.counter }, "Historique causal invalide.")
+                for image in note.images {
+                    guard let descriptor = values["asset:" + image.id] else { throw DataError.invalid("Descripteur d’image manquant.") }
+                    _ = try Asset.decode(descriptor)
+                }
+            case ("note", .none):
+                try require(entries["deletion:" + id]?.stamp == entry.stamp && entries["deletion:" + id]?.value != nil, "Suppression sans reçu causal.")
+            case ("folder", .some(let raw)): try require(try Folder.decode(raw).id == id, "Identifiant de dossier incohérent.")
+            case ("asset", .some(let raw)): _ = try Asset.decode(raw)
+            case ("deletion", .some(let raw)):
+                let receipt = try NoteDeletion.decode(raw)
+                guard let note = entries["note:" + id] else { throw DataError.invalid("Suppression sans note.") }
+                try require(receipt._seen.values.allSatisfy { $0 < entry.stamp.counter } && entry.stamp <= note.stamp && (note.value != nil || note.stamp == entry.stamp), "Suppression incohérente.")
+            case ("deletion", .none): throw DataError.invalid("Le reçu de suppression doit être conservé.")
+            default: break
+            }
+        }
+    }
 }

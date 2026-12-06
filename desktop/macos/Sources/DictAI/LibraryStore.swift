@@ -42,12 +42,12 @@ import DictAICore
         try FileManager.default.createDirectory(at: path.appendingPathComponent("images"), withIntermediateDirectories: true)
         let file = path.appendingPathComponent("library.json")
         let incoming = FileManager.default.fileExists(atPath: file.path) ? try SyncDocument.decode(Data(contentsOf: file)) : SyncDocument()
-        try incoming.validateContent()
+        try incoming.validateIncomingContent()
         generation = UUID(); scope = name; document = incoming; selectedNote = nil; selectedFolder = nil
         history.load(directory: path)
     }
     func commit(_ incoming: SyncDocument, notify: Bool = true) throws {
-        try incoming.validateContent()
+        try incoming.validateIncomingContent()
         let file = directory.appendingPathComponent("library.json")
         // Never publish an in-memory state unless the atomic write succeeded.
         try JSONEncoder().encode(incoming).write(to: file, options: .atomic)
