@@ -353,4 +353,89 @@ class LfmLocalFormattingTest {
             root.deleteRecursively()
         }
     }
+
+    @Test fun engineUsesFastDefaultContextEscalatesForLongPromptsAndKeeps15MinIdle() {
+        assertEquals(2048, LfmFormatEngine.DEFAULT_CONTEXT_SIZE)
+        assertEquals(4096, LfmFormatEngine.EXTENDED_CONTEXT_SIZE)
+        assertEquals(15 * 60 * 1000L, LfmFormatEngine.DEFAULT_IDLE_UNLOAD_MS)
+        assertEquals(2048, LfmFormatEngine.requiredContextSizeForPrompt(500))
+        assertEquals(4096, LfmFormatEngine.requiredContextSizeForPrompt(5_000))
+        assertEquals(128, LfmFormatEngine.maxTokensForTranscript(0))
+        assertEquals(158, LfmFormatEngine.maxTokensForTranscript(60))
+        assertEquals(1024, LfmFormatEngine.maxTokensForTranscript(2_500))
+        assertTrue(LfmFormatEngine.maxTokensForTranscript(5_000) in 1025..2048)
+
+        val root = Files.createTempDirectory("lfm-engine-ctx-test").toFile()
+        val modelFile = File(root, "LFM3-1.7B-QAD-Q4_0.gguf").apply { writeText("stub") }
+        try {
+            val openedContexts = mutableListOf<Int>()
+            val closedCount = java.util.concurrent.atomic.AtomicInteger(0)
+            val bindings = object : LocalFormatNativeApi {
+                override val runtimeName = "fake-lfm3"
+                override fun open(path: ByteArray, contextSize: Int, threads: Int): Long = 1L
+                override fun generate(
+                    handle: Long,
+                    generation: Long,
+                    prompt: ByteArray,
+                    grammar: ByteArray?,
+                    maxTokens: Int,
+                    timeoutMs: Long,
+                    sink: LocalFormatChunkSink,
+                ): ByteArray = """{"text":"Texte mis en forme."}""".toByteArray(Charsets.UTF_8)
+                override fun cancel(handle: Long, generation: Long) {}
+                override fun close(handle: Long) { closedCount.incrementAndGet() }
+            }
+            val engine = LfmFormatEngine.forTesting(
+                modelFileProvider = { modelFile },
+                nativeOpener = { _, contextSize, _ ->
+                    openedContexts.add(contextSize)
+                    LocalFormatNative.forTesting(bindings)
+                },
+                idleTimeoutMs = 60_000L,
+            )
+            val cleanup = PostProcessingFormats.builtins.first { it.id == "cleanup" }
+            try {
+                // Short dictation #1 -> opens 2048
+                assertEquals(
+                    "Texte mis en forme.",
+                    engine.formatWithModel(modelFile, "bonjour test court", cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
+                )
+                // Short dictation #2 -> reuses resident 2048 without reloading
+                assertEquals(
+                    "Texte mis en forme.",
+                    engine.formatWithModel(modelFile, "deuxième test court", cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
+                )
+                assertEquals(listOf(2048), openedContexts)
+                assertEquals(0, closedCount.get())
+
+                // Very long dictation -> escalates to 4096 and closes previous 2048 handle
+                val longTranscript = "mot ".repeat(1_200)
+                assertEquals(
+                    "Texte mis en forme.",
+                    engine.formatWithModel(modelFile, longTranscript, cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
+                )
+                assertEquals(listOf(2048, 4096), openedContexts)
+                assertEquals(1, closedCount.get())
+
+                // Subsequent short dictation -> keeps resident 4096 instead of thrashing back down
+                assertEquals(
+                    "Texte mis en forme.",
+                    engine.formatWithModel(modelFile, "troisième test court", cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
+                )
+                assertEquals(listOf(2048, 4096), openedContexts)
+            } finally {
+                engine.unload()
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun recommendedAsrThreadsScaleSafelyWithAvailableCores() {
+        assertEquals(2, LocalTranscriber.recommendedThreads(1))
+        assertEquals(2, LocalTranscriber.recommendedThreads(2))
+        assertEquals(3, LocalTranscriber.recommendedThreads(3))
+        assertEquals(4, LocalTranscriber.recommendedThreads(4))
+        assertEquals(4, LocalTranscriber.recommendedThreads(8))
+    }
 }

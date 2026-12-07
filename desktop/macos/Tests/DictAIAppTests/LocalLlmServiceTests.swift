@@ -62,7 +62,8 @@ import DictAICore
         #expect(messages[2]["role"] == "assistant")
         #expect(messages[3]["role"] == "user")
         #expect(messages[3]["content"]?.contains("<transcript>\nbonjour marie peux tu valider le budget dictai\n</transcript>") == true)
-        #expect((json["temperature"] as? Double) == 0.1)
+        #expect((json["temperature"] as? Double) == 0.0)
+        #expect((json["repeat_penalty"] as? Double) == 1.0)
         #expect((json["grammar"] as? String) == LocalFormattingPrompt.jsonTextGrammar)
         #expect((json["stream"] as? Bool) == false)
         let templateKwargs = try #require(json["chat_template_kwargs"] as? [String: Bool])
@@ -166,6 +167,60 @@ import DictAICore
             #expect(error.localizedDescription.contains("arrêté au démarrage"))
         }
         await crashService.shutdown()
+    }
+
+    @Test func serverArgumentsEnableFlashAttentionBatch512AndPrefixCacheReuse() {
+        let args = LocalLlmService.serverArguments(modelPath: "/tmp/lfm3.gguf", port: 8123)
+        func value(after flag: String) -> String? {
+            guard let index = args.firstIndex(of: flag), index + 1 < args.count else { return nil }
+            return args[index + 1]
+        }
+        #expect(value(after: "--model") == "/tmp/lfm3.gguf")
+        #expect(value(after: "--ctx-size") == "4096")
+        #expect(value(after: "--batch-size") == "512")
+        #expect(value(after: "--ubatch-size") == "512")
+        #expect(value(after: "--flash-attn") == "on")
+        #expect(value(after: "--cache-reuse") == "128")
+        #expect(value(after: "--reasoning") == "off")
+        #expect(value(after: "--reasoning-budget") == "0")
+        #expect(value(after: "--port") == "8123")
+    }
+
+    @Test func warmPrestartsServerOnceAndSubsequentFormatReusesIt() async throws {
+        let fixture = try makeServerFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let launchCounter = fixture.directory.appendingPathComponent("launches.txt")
+        try Data("#!/bin/sh\necho 1 >> '\(launchCounter.path)'\nexec /bin/sleep 30\n".utf8).write(to: fixture.executable)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fixture.executable.path)
+
+        setenv("DICTAI_LLAMA_SERVER", fixture.executable.path, 1)
+        defer { unsetenv("DICTAI_LLAMA_SERVER") }
+
+        let state = StubServerState()
+        state.healthFailuresBeforeReady = 1
+        state.completionResponses = [
+            (200, Data(#"{"choices":[{"message":{"content":"{\"text\": \"Texte préchauffé.\"}"}}]}"#.utf8))
+        ]
+        let service = makeService(state: state)
+
+        await service.warm(modelURL: fixture.modelURL)
+        #expect(state.isHealthy == true)
+        #expect(state.healthReadyCount == 1)
+
+        let result = try await service.format(
+            transcript: "texte prechauffe",
+            modelURL: fixture.modelURL,
+            mode: .cleanup,
+            language: "fr",
+            vocabulary: []
+        )
+        #expect(result == "Texte préchauffé.")
+        for _ in 0..<50 where !FileManager.default.fileExists(atPath: launchCounter.path) {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let launches = try String(contentsOf: launchCounter, encoding: .utf8).split(separator: "\n").count
+        #expect(launches == 1)
+        await service.shutdown()
     }
 
     private func makeServerFixture(script: String = "#!/bin/sh\nexec /bin/sleep 30\n") throws -> (directory: URL, executable: URL, modelURL: URL) {
