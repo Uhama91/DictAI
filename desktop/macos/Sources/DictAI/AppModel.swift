@@ -16,7 +16,9 @@ enum DictationPresentation { case compact, editor, window }
     let speech: any SpeechCapturing
     let insertion: any TextDelivering
     let cleaner: any DictationCleaning
+    let localModel: LocalModelStore
     private let makeOverlay: @MainActor (AppModel) -> any OverlayPresenting
+    private var terminationObserver: NSObjectProtocol?
     lazy var overlay = makeOverlay(self)
     let editorSession = DictationEditorSession()
     @Published var state: DictationState = .idle {
@@ -44,12 +46,14 @@ enum DictationPresentation { case compact, editor, window }
     private var savedNoteBase: String?
     private var didStart = false
     init(root: URL? = nil, speech: (any SpeechCapturing)? = nil, insertion: (any TextDelivering)? = nil,
-         cleaner: (any DictationCleaning)? = nil, makeOverlay: @escaping @MainActor (AppModel) -> any OverlayPresenting = { OverlayController(model: $0) }) throws {
+         cleaner: (any DictationCleaning)? = nil, localModel: LocalModelStore? = nil,
+         makeOverlay: @escaping @MainActor (AppModel) -> any OverlayPresenting = { OverlayController(model: $0) }) throws {
         library = try LibraryStore(root: root)
         let setup = try SetupState(root: library.root)
         self.setup = setup
         self.speech = speech ?? SpeechEngine(); self.insertion = insertion ?? TextInsertion()
-        self.cleaner = cleaner ?? LiveDictationCleaner(); self.makeOverlay = makeOverlay
+        self.cleaner = cleaner ?? LiveDictationCleaner(); self.localModel = localModel ?? LocalModelStore()
+        self.makeOverlay = makeOverlay
         sync = SyncCoordinator(library: library, account: account)
         restoreDraft()
         account.onChange = { [weak self] session in
@@ -73,6 +77,11 @@ enum DictationPresentation { case compact, editor, window }
         self.speech.onFinish = { [weak self] error in self?.finished(error) }
         shortcut.onGesture = { [weak self] in self?.handleOption($0) }
         shortcut.onCancel = { [weak self] in if self?.panelVisible == true { self?.closeOverlay() } }
+        // llama-server uses Metal and must never survive the app: stop it before the process exits.
+        terminationObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in
+            LocalLlmService.shutdownSynchronously()
+        }
     }
     func start() {
         guard !didStart else { return }; didStart = true
@@ -231,7 +240,7 @@ enum DictationPresentation { case compact, editor, window }
         guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             reveal("Aucune parole reconnue. Appuyez sur Option pour réessayer."); return
         }
-        if !draft.edited && library.preference("formatting_engine", default: "off") == "cloud" {
+        if !draft.edited && ["local", "cloud"].contains(library.preference("formatting_engine", default: "off")) {
             clean(deliverAfter: shouldDeliver)
         } else if shouldDeliver { completeDictation() }
         else { finalizeTypography(); revealEditor() }
@@ -308,10 +317,12 @@ enum DictationPresentation { case compact, editor, window }
         }
     }
     private func finalizeTypography() {
-        guard !draft.edited, library.preference("formatting_engine", default: "off") != "cloud" else { return }
+        // Only the LLM-free path applies local typography; local and cloud models own the final wording.
+        guard !draft.edited, !["local", "cloud"].contains(library.preference("formatting_engine", default: "off")) else { return }
         draft.normalizeRecognition(DictationTypography.finalized(draft.text, language: library.preference("dictation_language", default: "fr"), protectedTerms: dictationTerms))
         persistDraft()
     }
+    var formattingEngine: String { library.preference("formatting_engine", default: "off") }
     private var dictationTerms: [String] {
         library.vocabulary.map { $0.value.components(separatedBy: "=>").last!.trimmingCharacters(in: .whitespaces) }
     }

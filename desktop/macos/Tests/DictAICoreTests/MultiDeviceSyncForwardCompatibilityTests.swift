@@ -65,11 +65,15 @@ struct MultiDeviceSyncForwardCompatibilityTests {
         }
     }
 
-    @Test func strictOutboundValidationRejectsLocalEngineWhileIncomingAcceptsIt() throws {
-        #expect(throws: (any Error).self) {
-            try PreferenceContract.validate(key: "pref:formatting_engine", value: "local")
+    @Test func strictOutboundValidationAcceptsLocalEngineAndStillRejectsUnknownFutureEngines() throws {
+        for value in ["off", "local", "cloud"] {
+            try PreferenceContract.validate(key: "pref:formatting_engine", value: value)
+            try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: value)
         }
-        try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: "local")
+        #expect(throws: (any Error).self) {
+            try PreferenceContract.validate(key: "pref:formatting_engine", value: "neural_v9")
+        }
+        try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: "neural_v9")
     }
 
     @Test func noteMergePreservesForwardCompatiblePreferenceTombstone() throws {
@@ -103,7 +107,7 @@ struct MultiDeviceSyncForwardCompatibilityTests {
             ("pref:dictation_language", "es"),
             ("pref:number_style", "ROMAN"),
             ("pref:cloud_cleanup_model", "lfm3-future-model"),
-            ("pref:formatting_engine", "local"),
+            ("pref:formatting_engine", "neural_v9"),
         ] {
             try PreferenceContract.validateIncoming(key: key, value: value)
             #expect(throws: (any Error).self) {

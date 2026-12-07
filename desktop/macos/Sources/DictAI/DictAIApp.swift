@@ -64,7 +64,7 @@ struct MenuContent: View {
         Button("Synchroniser") { Task { await model.sync.sync() } }
             .disabled(model.account.session == nil)
         Divider()
-        Button("Quitter DictAI") { model.closeOverlay(); NSApp.terminate(nil) }.keyboardShortcut("q")
+        Button("Quitter DictAI") { model.localModel.cancel(); LocalLlmService.shutdownSynchronously(); model.closeOverlay(); NSApp.terminate(nil) }.keyboardShortcut("q")
     }
     private func openLibrary(page: String) {
         model.libraryPage = page

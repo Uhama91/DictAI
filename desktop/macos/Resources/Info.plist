@@ -14,5 +14,6 @@
 <key>NSMicrophoneUsageDescription</key><string>DictAI utilise le microphone quand vous lancez une dictée avec Option ou le bouton Dicter.</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>DictAI transcrit votre voix avec le modèle local d’Apple. Votre audio reste sur ce Mac.</string>
 <key>CFBundleURLTypes</key><array><dict><key>CFBundleURLName</key><string>DictAI Account</string><key>CFBundleURLSchemes</key><array><string>com.uhama.whisperpin</string></array></dict></array>
+<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

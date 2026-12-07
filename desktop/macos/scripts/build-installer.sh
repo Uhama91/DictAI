@@ -11,8 +11,17 @@ cp installer/preinstall "$stage/scripts/preinstall"
 chmod 755 "$stage/scripts/preinstall"
 cp installer/*.html "$stage/resources/"
 pkgbuild --analyze --root "$stage/payload" "$stage/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleIsRelocatable false' "$stage/components.plist"
-/usr/libexec/PlistBuddy -c 'Set :0:BundleHasStrictIdentifier true' "$stage/components.plist"
+python3 - "$stage/components.plist" <<'PY'
+import plistlib, sys
+path = sys.argv[1]
+with open(path, 'rb') as file:
+    components = plistlib.load(file)
+# Newer pkgbuild versions omit these keys from --analyze; set them explicitly on every macOS.
+components[0]['BundleIsRelocatable'] = False
+components[0]['BundleHasStrictIdentifier'] = True
+with open(path, 'wb') as file:
+    plistlib.dump(components, file)
+PY
 pkgbuild --root "$stage/payload" --component-plist "$stage/components.plist" \
   --scripts "$stage/scripts" --identifier com.uhama.dictai.desktop.pkg \
   --version "$version" --install-location / --ownership recommended "$stage/DictAI.pkg"

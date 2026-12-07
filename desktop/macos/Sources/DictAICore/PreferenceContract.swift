@@ -4,7 +4,7 @@ public enum PreferenceContract {
     private static let booleanKeys: Set<String> = ["trailing_space", "show_transcript", "light_text_cleanup"]
     private static let values: [String: Set<String>] = [
         "dictation_language": ["fr", "en"], "number_style": ["DIGITS", "WORDS", "UNCHANGED"],
-        "theme_mode": ["system", "light", "dark"], "formatting_engine": ["off", "cloud"],
+        "theme_mode": ["system", "light", "dark"], "formatting_engine": ["off", "local", "cloud"],
         "cloud_cleanup_model": ["mistral-small-3-2", "gpt-5-4-nano", "gemini-3-1-flash-lite", "deepseek-v4-flash-0731", "qwen3-5-flash-02-23"],
         "trailing_space": ["true", "false"], "show_transcript": ["true", "false"], "light_text_cleanup": ["true", "false"]
     ]

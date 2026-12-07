@@ -119,15 +119,21 @@ struct TranscriptFollowControls: View {
 struct DictationContextRow: View {
     @ObservedObject var model: AppModel
     @ObservedObject var library: LibraryStore
+    private var statusTitle: String {
+        if model.state == .cleaning { return model.formattingEngine == "local" ? "Traitement local…" : "Traitement cloud…" }
+        return model.state == .listening ? "À votre écoute" : model.state.title
+    }
     var body: some View {
         HStack(spacing: 8) {
             if model.state == .listening { Circle().fill(Theme.recording).frame(width: 6, height: 6) }
             else if model.busy { ProgressView().controlSize(.mini) }
-            Text(model.state == .listening ? "À votre écoute" : model.state.title).font(.system(size: 11))
+            Text(statusTitle).font(.system(size: 11))
             Text("·").foregroundStyle(Theme.muted)
             Text(model.destination == .note ? "Note dans DictAI" : model.insertion.available ? "Vers " + model.insertion.targetName : "Brouillon")
                 .font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
             Spacer(minLength: 0)
+            Text("·").foregroundStyle(Theme.muted)
+            DictationFormatMenu(library: library)
         }
     }
 }
@@ -170,7 +176,7 @@ struct DictationActions: View {
                 ForEach(library.folders) { folder in Button(folder.name) { library.selectedFolder = folder.id; model.saveNote() } }
             } label: { Label("Classer", systemImage: "folder") }
                 .disabled(model.draft.text.isEmpty || model.busy || listening)
-            OverlayIconButton("Corriger avec OpenRouter", symbol: "wand.and.stars") { model.clean() }
+            OverlayIconButton(model.formattingEngine == "local" ? "Mettre en forme avec le modèle local" : model.formattingEngine == "cloud" ? "Corriger avec OpenRouter" : "Corriger le texte", symbol: "wand.and.stars") { model.clean() }
                 .disabled(model.busy || listening || model.draft.text.isEmpty)
             Spacer(minLength: 0)
             if listening {
@@ -194,7 +200,7 @@ extension DictationState {
         case .preparing: return "Préparation du micro…"
         case .listening: return "À votre écoute"
         case .finishing: return "Transcription…"
-        case .cleaning: return "Correction cloud…"
+        case .cleaning: return "Traitement IA…"
         case .inserting: return "Insertion…"
         case .paused: return "En pause"
         case .idle, .review: return "Votre dictée"

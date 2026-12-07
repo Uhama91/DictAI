@@ -28,4 +28,20 @@ struct PreferenceContractTests {
         let raw = #"{"version":1,"entries":{"pref:dictation_language":{"stamp":{"counter":1,"actor":"11111111-1111-4111-8111-111111111111"}}}}"#
         #expect(throws: (any Error).self) { try SyncDocument.decode(Data(raw.utf8)) }
     }
+    @Test func formattingEngineAcceptsOffLocalAndCloudOutboundWhileFutureEnginesStayInboundOnly() throws {
+        for value in ["off", "local", "cloud"] {
+            try PreferenceContract.validate(key: "pref:formatting_engine", value: value)
+            try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: value)
+        }
+        #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:formatting_engine", value: "neural_v9") }
+        try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: "neural_v9")
+    }
+    @Test func selectedFormatAcceptsBuiltInsAndCustomIdentifiersOnly() throws {
+        for value in ["cleanup", "corrected", "list", "email"] {
+            try PreferenceContract.validate(key: "pref:selected_format", value: value)
+        }
+        try PreferenceContract.validate(key: "pref:selected_format", value: "33333333-3333-4333-8333-333333333333")
+        #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:selected_format", value: "custom") }
+        #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:selected_format", value: "") }
+    }
 }

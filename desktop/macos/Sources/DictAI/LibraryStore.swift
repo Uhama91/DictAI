@@ -31,8 +31,10 @@ import DictAICore
     var folders: [Folder] { (try? document.folders()) ?? [] }
     var vocabulary: [(key: String, value: String)] { document.values.filter { $0.key.hasPrefix("vocab:") }.sorted { $0.value.localizedStandardCompare($1.value) == .orderedAscending }.map { ($0.key, $0.value) } }
     func preference(_ key: String, default fallback: String) -> String {
-        // Retired wire values remain readable by older clients, but cannot select a format here.
-        if key == "selected_format" { return "cleanup" }
+        if key == "selected_format" {
+            // A synced format wins; a deleted or unknown custom format falls back to cleanup instead of leaking an id.
+            return LocalFormattingMode.resolve(id: document.values["pref:selected_format"] ?? fallback, in: document).id
+        }
         return document.values["pref:" + key] ?? fallback
     }
     func switchScope(_ user: String?) throws {

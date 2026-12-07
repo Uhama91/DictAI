@@ -4,12 +4,21 @@ import DictAICore
 @testable import DictAI
 
 @MainActor struct LibraryStoreTests {
-    @Test func retiredFormatSelectionIsIgnoredWithoutDeletingSyncedData() throws {
+    @Test func syncedFormatSelectionIsHonoredWithCleanupFallbackWhenTheFormatIsGone() throws {
         let store = try LibraryStore(root: location())
         store.setPreference("selected_format", "email")
-        #expect(store.preference("selected_format", default: "cleanup") == "cleanup")
+        #expect(store.preference("selected_format", default: "cleanup") == "email")
         #expect(store.document.values["pref:selected_format"] == "email")
-        #expect(try LibraryStore(root: store.root).preference("selected_format", default: "cleanup") == "cleanup")
+        #expect(try LibraryStore(root: store.root).preference("selected_format", default: "cleanup") == "email")
+
+        let custom = "33333333-3333-4333-8333-333333333333"
+        store.setPreference("selected_format", custom)
+        #expect(store.preference("selected_format", default: "cleanup") == "cleanup")
+        #expect(store.document.values["pref:selected_format"] == custom)
+        try store.commit(store.document.setting("format:" + custom,
+                                                 value: #"{"name":"Compte-rendu","instructions":"Décisions et actions."}"#,
+                                                 actor: store.actor))
+        #expect(store.preference("selected_format", default: "cleanup") == custom)
     }
     @Test func retiredLocalSettingsCannotPreventLoadingExistingNotes() throws {
         let root = location()
@@ -117,17 +126,23 @@ import DictAICore
         let macActor = "22222222-2222-4222-8222-222222222222"
 
         store.setPreference("formatting_engine", "local")
+        #expect(store.error == nil)
+        #expect(store.preference("formatting_engine", default: "off") == "local")
+
+        store.error = nil
+        store.setPreference("formatting_engine", "neural_v9")
         #expect(store.error != nil)
-        #expect(store.preference("formatting_engine", default: "off") == "off")
+        #expect(store.preference("formatting_engine", default: "off") == "local")
 
         var remoteDoc = SyncDocument()
         remoteDoc = try remoteDoc.recording([
-            "pref:formatting_engine": "local",
+            "pref:formatting_engine": "neural_v9",
             "pref:future_android_pref": "hello"
         ], actor: phoneActor)
-        try store.commit(try NoteMerge.merge(local: store.document, remote: [remoteDoc], actor: macActor))
-        #expect(store.preference("formatting_engine", default: "off") == "local")
-        #expect(store.document.values["pref:future_android_pref"] == "hello")
+        let mergeStore = try LibraryStore(root: location())
+        try mergeStore.commit(try NoteMerge.merge(local: mergeStore.document, remote: [remoteDoc], actor: macActor))
+        #expect(mergeStore.preference("formatting_engine", default: "off") == "neural_v9")
+        #expect(mergeStore.document.values["pref:future_android_pref"] == "hello")
 
         store.error = nil
         store.setPreference("theme_mode", "dark")
