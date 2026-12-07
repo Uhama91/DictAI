@@ -95,6 +95,15 @@ The bundled isolated local LLM formatting libraries (libdictai_llm.so and
 libdictai_llm_arm82.so) statically incorporate llama.cpp under the MIT License.
 The exact license text is included at assets/licenses/llama-cpp-LICENSE.txt.
 
+Arm KleidiAI v1.32.0
+--------------------
+Source: https://github.com/ARM-software/kleidiai
+
+Arm KleidiAI is distributed under the Apache License 2.0. It is statically
+compiled into libdictai_llm_arm82.so only (built with GGML_CPU_KLEIDIAI=ON on
+the ARMv8.2+a I8MM variant). The exact license text is included at
+assets/licenses/Apache-2.0.txt.
+
 Liquid AI LFM3-1.7B GGUF model
 ------------------------------
 The GGUF model (LFM3-1.7B-QAD-Q4_0.gguf) is never bundled in this APK. It is

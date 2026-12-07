@@ -379,7 +379,7 @@ class LiveStreamingTranscriber private constructor(
                         joiner = layout.joiner!!.absolutePath,
                     ),
                     tokens = layout.tokens.absolutePath,
-                    numThreads = 2,
+                    numThreads = LocalTranscriber.recommendedThreads(),
                 ),
                 enableEndpoint = false,
                 decodingMethod = "greedy_search",

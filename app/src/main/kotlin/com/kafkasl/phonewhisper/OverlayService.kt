@@ -488,6 +488,9 @@ class OverlayService : Service() {
                     loadedModelName = selectedModel
                 }
                 if (!published) residentAsrEngine.close()
+                if (published && prefs.formattingEngine == "local" && LfmFormatEngine.isModelInstalled(this)) {
+                    LfmFormatEngine.warm(this)
+                }
             }
             finally { localLoading.set(false) }
         }

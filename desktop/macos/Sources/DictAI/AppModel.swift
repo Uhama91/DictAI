@@ -18,6 +18,7 @@ enum DictationPresentation { case compact, editor, window }
     let cleaner: any DictationCleaning
     let localModel: LocalModelStore
     private let makeOverlay: @MainActor (AppModel) -> any OverlayPresenting
+    private let warmLocalLlm: @Sendable () -> Void
     private var terminationObserver: NSObjectProtocol?
     lazy var overlay = makeOverlay(self)
     let editorSession = DictationEditorSession()
@@ -47,12 +48,22 @@ enum DictationPresentation { case compact, editor, window }
     private var didStart = false
     init(root: URL? = nil, speech: (any SpeechCapturing)? = nil, insertion: (any TextDelivering)? = nil,
          cleaner: (any DictationCleaning)? = nil, localModel: LocalModelStore? = nil,
+         warmLocalLlm: (@Sendable () -> Void)? = nil,
          makeOverlay: @escaping @MainActor (AppModel) -> any OverlayPresenting = { OverlayController(model: $0) }) throws {
         library = try LibraryStore(root: root)
         let setup = try SetupState(root: library.root)
         self.setup = setup
         self.speech = speech ?? SpeechEngine(); self.insertion = insertion ?? TextInsertion()
         self.cleaner = cleaner ?? LiveDictationCleaner(); self.localModel = localModel ?? LocalModelStore()
+        // Tests inject their own cleaner; only a live app may spawn `llama-server` ahead of time.
+        let liveWarmer: @Sendable () -> Void = {
+            guard let modelURL = LocalModelLocation.installedURL() else { return }
+            Task.detached(priority: .utility) {
+                await LocalLlmService.shared.warm(modelURL: modelURL)
+            }
+        }
+        let noopWarmer: @Sendable () -> Void = {}
+        self.warmLocalLlm = warmLocalLlm ?? (cleaner == nil ? liveWarmer : noopWarmer)
         self.makeOverlay = makeOverlay
         sync = SyncCoordinator(library: library, account: account)
         restoreDraft()
@@ -159,6 +170,8 @@ enum DictationPresentation { case compact, editor, window }
         draft.beginSegment(); persistDraft()
         message = destination == .field ? insertion.issue ?? "" : ""; level = 0; state = .preparing
         overlay.show(); panelVisible = true
+        // Warm `llama-server` while the user speaks so cleanup does not pay the model load.
+        if formattingEngine == "local" { warmLocalLlm() }
         operation = Task {
             do {
                 try await speech.start(language: library.preference("dictation_language", default: "fr"), vocabulary: library.vocabulary.map(\.value))

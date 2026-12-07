@@ -53,7 +53,7 @@ internal class LocalFormatNative private constructor(
                 try { LocalFormatArm82Bindings } catch (_: LinkageError) { LocalFormatBindings }
             } else LocalFormatBindings
         }
-        fun open(modelPath: String, contextSize: Int = 4096, threads: Int = 2,
+        fun open(modelPath: String, contextSize: Int = 2048, threads: Int = 2,
             preferOptimized: Boolean = true): LocalFormatNative {
             require(contextSize in 512..8192 && threads in 1..8)
             val bindings = if (preferOptimized) preferredBindings else LocalFormatBindings
@@ -88,7 +88,7 @@ internal object LocalFormatBindings : LocalFormatNativeApi {
 
 internal object LocalFormatArm82Bindings : LocalFormatNativeApi {
     init { System.loadLibrary("dictai_llm_arm82") }
-    override val runtimeName: String = "arm64-dotprod-fp16"
+    override val runtimeName: String = "arm64-dotprod-fp16-i8mm-kleidiai"
     external override fun open(path: ByteArray, contextSize: Int, threads: Int): Long
     external override fun generate(handle: Long, generation: Long, prompt: ByteArray, grammar: ByteArray?, maxTokens: Int,
         timeoutMs: Long, sink: LocalFormatChunkSink): ByteArray?

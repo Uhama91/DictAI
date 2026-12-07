@@ -24,7 +24,7 @@ final class LocalLlmProcessRegistry: @unchecked Sendable {
     }
 }
 
-/// Persistent Metal `llama-server` on loopback, stopped after ten idle minutes or when the app quits.
+/// Persistent Metal `llama-server` on loopback, stopped after fifteen idle minutes or when the app quits.
 actor LocalLlmService {
     static let shared = LocalLlmService()
 
@@ -73,7 +73,7 @@ actor LocalLlmService {
     private let idleTimeout: TimeInterval
     private let sessionFactory: SessionFactory
 
-    init(idleTimeout: TimeInterval = 600, sessionFactory: @escaping SessionFactory = { LocalLlmService.defaultSession(timeout: $0) }) {
+    init(idleTimeout: TimeInterval = 900, sessionFactory: @escaping SessionFactory = { LocalLlmService.defaultSession(timeout: $0) }) {
         self.idleTimeout = idleTimeout
         self.sessionFactory = sessionFactory
     }
@@ -98,6 +98,32 @@ actor LocalLlmService {
 
     nonisolated static func shutdownSynchronously() { LocalLlmProcessRegistry.shared.terminateSynchronously() }
 
+    /// Metal launch flags tuned for a single interactive dictation: no thinking tokens, prefix cache reuse, full offload.
+    nonisolated static func serverArguments(modelPath: String, port: Int) -> [String] {
+        [
+            "--model", modelPath,
+            "--ctx-size", "4096",
+            "--batch-size", "512",
+            "--ubatch-size", "512",
+            "--flash-attn", "on",
+            "--cache-reuse", "128",
+            "--n-gpu-layers", "99",
+            "--reasoning", "off",
+            "--reasoning-budget", "0",
+            "--no-webui",
+            "--host", "127.0.0.1",
+            "--port", String(port),
+        ]
+    }
+
+    /// Starts `llama-server` ahead of the first dictation so the model is already loaded when cleanup runs.
+    func warm(modelURL: URL) async {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: modelURL.path),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              let executable = Self.locateExecutable() else { return }
+        _ = try? await serverPort(executable: executable, modelURL: modelURL)
+    }
+
     func format(transcript: String, modelURL: URL, mode: LocalFormattingMode, language: String, vocabulary: [String]) async throws -> String {
         guard transcript.utf16.count <= 12_000 else { throw Failure.tooLong }
         guard let attributes = try? FileManager.default.attributesOfItem(atPath: modelURL.path),
@@ -113,8 +139,9 @@ actor LocalLlmService {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let body: [String: Any] = [
             "messages": messages.map { ["role": $0.role, "content": $0.content] },
-            "temperature": 0.1,
-            "max_tokens": min(5120, max(512, transcript.count * 2)),
+            "temperature": 0.0,
+            "repeat_penalty": 1.0,
+            "max_tokens": min(2048, max(256, transcript.count)),
             "grammar": LocalFormattingPrompt.jsonTextGrammar,
             "chat_template_kwargs": ["enable_thinking": false],
             "stream": false,
@@ -222,11 +249,7 @@ actor LocalLlmService {
         let port = try Self.ephemeralPort()
         let process = Process()
         process.executableURL = executable
-        process.arguments = [
-            "--model", modelURL.path, "--ctx-size", "4096", "--n-gpu-layers", "99",
-            "--reasoning", "off", "--reasoning-budget", "0", "--no-webui",
-            "--host", "127.0.0.1", "--port", String(port),
-        ]
+        process.arguments = Self.serverArguments(modelPath: modelURL.path, port: port)
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {

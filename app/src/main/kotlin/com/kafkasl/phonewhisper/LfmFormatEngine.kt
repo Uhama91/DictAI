@@ -21,9 +21,21 @@ import java.util.concurrent.atomic.AtomicReference
  * cancellation and unload never block the UI thread or log raw transcript content.
  */
 internal object LfmFormatEngine {
-    const val DEFAULT_CONTEXT_SIZE = 4096
+    const val DEFAULT_CONTEXT_SIZE = 2048
+    const val EXTENDED_CONTEXT_SIZE = 4096
+    const val EXTENDED_CONTEXT_PROMPT_CHARS = 4_000
     const val DEFAULT_TIMEOUT_MS = 15_000L
-    const val DEFAULT_IDLE_UNLOAD_MS = 5 * 60 * 1000L
+    const val DEFAULT_IDLE_UNLOAD_MS = 15 * 60 * 1000L
+
+    internal fun requiredContextSizeForPrompt(promptLength: Int): Int =
+        if (promptLength > EXTENDED_CONTEXT_PROMPT_CHARS) EXTENDED_CONTEXT_SIZE else DEFAULT_CONTEXT_SIZE
+
+    internal fun maxTokensForTranscript(transcriptLength: Int): Int =
+        if (transcriptLength > EXTENDED_CONTEXT_PROMPT_CHARS) {
+            ((transcriptLength / 2) + 256).coerceIn(256, 2048)
+        } else {
+            ((transcriptLength / 2) + 128).coerceIn(128, 1024)
+        }
 
     private val shared = LfmFormatEngineInstance()
 
@@ -73,6 +85,7 @@ internal class LfmFormatEngineInstance internal constructor(
     // Accessed strictly on worker.
     private var residentNative: LocalFormatNative? = null
     private var residentPath: String? = null
+    private var residentContextSize: Int = 0
 
     fun isModelInstalled(context: Context): Boolean =
         runCatching { modelFileProvider(context.applicationContext ?: context) != null }.getOrDefault(false)
@@ -143,7 +156,8 @@ internal class LfmFormatEngineInstance internal constructor(
         val launchEpoch = epoch.get()
         val startedMs = elapsedRealtimeMs()
         val prompt = LfmFormattingPrompt.build(transcript, format, language, protectedTerms)
-        val maxTokens = (transcript.length + 256).coerceIn(256, 2048)
+        val requiredContextSize = LfmFormatEngine.requiredContextSizeForPrompt(prompt.length)
+        val maxTokens = LfmFormatEngine.maxTokensForTranscript(transcript.length)
 
         val inFlight = AtomicBoolean(true)
         val aborted = AtomicBoolean(false)
@@ -152,7 +166,7 @@ internal class LfmFormatEngineInstance internal constructor(
         val future = worker.submit<String?> {
             try {
                 if (cancellation.isCancelled || aborted.get() || epoch.get() != launchEpoch) return@submit null
-                val native = ensureLoaded(modelFile, launchEpoch) ?: return@submit null
+                val native = ensureLoaded(modelFile, launchEpoch, requiredContextSize) ?: return@submit null
                 if (cancellation.isCancelled || aborted.get() || epoch.get() != launchEpoch) return@submit null
                 val remainingMs = (timeoutMs - (elapsedRealtimeMs() - startedMs)).coerceAtLeast(1L)
                 val rawOutput = native.generate(
@@ -223,21 +237,26 @@ internal class LfmFormatEngineInstance internal constructor(
         }
     }
 
-    private fun ensureLoaded(modelFile: File, expectedEpoch: Long): LocalFormatNative? {
+    private fun ensureLoaded(
+        modelFile: File,
+        expectedEpoch: Long,
+        requiredContextSize: Int = LfmFormatEngine.DEFAULT_CONTEXT_SIZE,
+    ): LocalFormatNative? {
         if (epoch.get() != expectedEpoch) return null
         val path = modelFile.absolutePath
         residentNative?.let { existing ->
-            if (residentPath == path) return existing
+            if (residentPath == path && residentContextSize >= requiredContextSize) return existing
             closeResident()
         }
         val threads = Runtime.getRuntime().availableProcessors().coerceAtLeast(2).coerceAtMost(4)
-        val opened = nativeOpener(modelFile, LfmFormatEngine.DEFAULT_CONTEXT_SIZE, threads)
+        val opened = nativeOpener(modelFile, requiredContextSize, threads)
         if (epoch.get() != expectedEpoch) {
             runCatching { opened.close() }
             return null
         }
         residentNative = opened
         residentPath = path
+        residentContextSize = requiredContextSize
         activeNative.set(opened)
         logEvent("loaded", 0L)
         return opened
@@ -247,6 +266,7 @@ internal class LfmFormatEngineInstance internal constructor(
         val current = residentNative
         residentNative = null
         residentPath = null
+        residentContextSize = 0
         activeNative.compareAndSet(current, null)
         if (current != null) {
             runCatching { current.close() }
