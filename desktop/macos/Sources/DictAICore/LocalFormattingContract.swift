@@ -81,9 +81,10 @@ public struct LocalPromptMessage: Sendable, Equatable {
 
 /// LFM3 no-think prompt, strict GBNF JSON grammar and anti-leakage output extractor.
 public enum LocalFormattingPrompt {
-    /// Forces exactly `{"text": "<string>"}` on the llama-server sampler.
+    /// Forces exactly `{"text": "<string>"}` on the llama-server sampler while permitting standard JSON whitespace around `:`.
     public static let jsonTextGrammar = #"""
-    root ::= "{\"text\":\"" chars "\"}"
+    root ::= "{" ws "\"text\"" ws ":" ws "\"" chars "\"" ws "}"
+    ws ::= [ \t\n]*
     chars ::= char*
     char ::= [^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
     hex ::= [0-9a-fA-F]

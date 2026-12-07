@@ -51,18 +51,39 @@ actor LocalLlmService {
         }
     }
 
+    typealias SessionFactory = @Sendable (_ timeout: TimeInterval) -> URLSession
+
     private struct Server {
         let process: Process
         let port: Int
         let signature: String
     }
 
+    private struct Startup {
+        let id: UUID
+        let signature: String
+        let task: Task<Int, Error>
+        var waiters: Set<UUID>
+    }
+
     private var server: Server?
+    private var startup: Startup?
     private var idleTask: Task<Void, Never>?
     private var activity = 0
     private let idleTimeout: TimeInterval
+    private let sessionFactory: SessionFactory
 
-    init(idleTimeout: TimeInterval = 600) { self.idleTimeout = idleTimeout }
+    init(idleTimeout: TimeInterval = 600, sessionFactory: @escaping SessionFactory = { LocalLlmService.defaultSession(timeout: $0) }) {
+        self.idleTimeout = idleTimeout
+        self.sessionFactory = sessionFactory
+    }
+
+    private static func defaultSession(timeout: TimeInterval) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeout
+        configuration.timeoutIntervalForResource = max(timeout, 180)
+        return URLSession(configuration: configuration)
+    }
 
     /// `DICTAI_LLAMA_SERVER`, then a bundled helper, then the two Homebrew locations.
     nonisolated static func locateExecutable() -> URL? {
@@ -95,14 +116,12 @@ actor LocalLlmService {
             "temperature": 0.1,
             "max_tokens": min(5120, max(512, transcript.count * 2)),
             "grammar": LocalFormattingPrompt.jsonTextGrammar,
+            "chat_template_kwargs": ["enable_thinking": false],
             "stream": false,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 120
-        configuration.timeoutIntervalForResource = 180
-        let http = URLSession(configuration: configuration)
+        let http = sessionFactory(120)
         defer { http.finishTasksAndInvalidate() }
         let (data, response) = try await http.data(for: request)
         guard (response as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) == true,
@@ -124,37 +143,116 @@ actor LocalLlmService {
 
     private func serverPort(executable: URL, modelURL: URL) async throws -> Int {
         let signature = executable.path + "|" + modelURL.path
-        if let server, server.process.isRunning, server.signature == signature {
-            touch()
-            return server.port
+        while true {
+            try Task.checkCancellation()
+            if let server, server.process.isRunning, server.signature == signature {
+                touch()
+                return server.port
+            }
+            if let current = startup {
+                if current.signature == signature {
+                    return try await joinStartup(current)
+                }
+                await stop()
+                continue
+            }
+
+            await stop()
+            if let server, server.process.isRunning, server.signature == signature {
+                touch()
+                return server.port
+            }
+            if startup != nil { continue }
+
+            let startupID = UUID()
+            let waiterID = UUID()
+            let task = Task<Int, Error> { [executable, modelURL, signature, startupID] in
+                try await self.launchAndWait(executable: executable, modelURL: modelURL, signature: signature, startupID: startupID)
+            }
+            let created = Startup(id: startupID, signature: signature, task: task, waiters: [waiterID])
+            startup = created
+            return try await awaitStartup(created, waiterID: waiterID)
         }
-        await stop()
+    }
+
+    private func joinStartup(_ current: Startup) async throws -> Int {
+        let waiterID = UUID()
+        if var latest = startup, latest.id == current.id {
+            latest.waiters.insert(waiterID)
+            startup = latest
+        }
+        return try await awaitStartup(current, waiterID: waiterID)
+    }
+
+    private func awaitStartup(_ target: Startup, waiterID: UUID) async throws -> Int {
+        do {
+            let port = try await withTaskCancellationHandler {
+                try await target.task.value
+            } onCancel: {
+                Task { await self.cancelStartupWaiter(startupID: target.id, waiterID: waiterID) }
+            }
+            removeStartupWaiter(startupID: target.id, waiterID: waiterID)
+            try Task.checkCancellation()
+            touch()
+            return port
+        } catch {
+            removeStartupWaiter(startupID: target.id, waiterID: waiterID)
+            throw error
+        }
+    }
+
+    private func cancelStartupWaiter(startupID: UUID, waiterID: UUID) {
+        guard var current = startup, current.id == startupID else { return }
+        current.waiters.remove(waiterID)
+        if current.waiters.isEmpty {
+            startup = nil
+            current.task.cancel()
+        } else {
+            startup = current
+        }
+    }
+
+    private func removeStartupWaiter(startupID: UUID, waiterID: UUID) {
+        guard var current = startup, current.id == startupID else { return }
+        current.waiters.remove(waiterID)
+        startup = current
+    }
+
+    private func launchAndWait(executable: URL, modelURL: URL, signature: String, startupID: UUID) async throws -> Int {
         let port = try Self.ephemeralPort()
         let process = Process()
         process.executableURL = executable
         process.arguments = [
             "--model", modelURL.path, "--ctx-size", "4096", "--n-gpu-layers", "99",
-            "--reasoning-budget", "0", "--no-webui", "--host", "127.0.0.1", "--port", String(port),
+            "--reasoning", "off", "--reasoning-budget", "0", "--no-webui",
+            "--host", "127.0.0.1", "--port", String(port),
         ]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { throw Failure.startFailed(error.localizedDescription) }
+        do {
+            try process.run()
+        } catch {
+            if startup?.id == startupID { startup = nil }
+            throw Failure.startFailed(error.localizedDescription)
+        }
         LocalLlmProcessRegistry.shared.adopt(process)
-        server = Server(process: process, port: port, signature: signature)
-        touch()
         do {
             try await waitForHealth(port: port, process: process)
+            try Task.checkCancellation()
+            guard startup?.id == startupID else { throw CancellationError() }
+            server = Server(process: process, port: port, signature: signature)
+            startup = nil
+            touch()
+            return port
         } catch {
-            await stop()
+            if startup?.id == startupID { startup = nil }
+            await terminateProcess(process)
             throw error
         }
-        return port
     }
 
     private func waitForHealth(port: Int, process: Process) async throws {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 2
-        let http = URLSession(configuration: configuration)
+        let http = sessionFactory(2)
         defer { http.finishTasksAndInvalidate() }
         let url = URL(string: "http://127.0.0.1:\(port)/health")!
         for _ in 0..<300 {
@@ -188,16 +286,25 @@ actor LocalLlmService {
 
     private func stop() async {
         idleTask?.cancel(); idleTask = nil
+        if let current = startup {
+            startup = nil
+            current.task.cancel()
+            _ = try? await current.task.value
+        }
         guard let server else { return }
         self.server = nil
-        if server.process.isRunning { server.process.terminate() }
-        LocalLlmProcessRegistry.shared.release(server.process)
+        await terminateProcess(server.process)
+    }
+
+    private func terminateProcess(_ process: Process) async {
+        if process.isRunning { process.terminate() }
+        LocalLlmProcessRegistry.shared.release(process)
         var waited = 0
-        while server.process.isRunning && waited < 100 {
+        while process.isRunning && waited < 100 {
             try? await Task.sleep(nanoseconds: 30_000_000)
             waited += 1
         }
-        if server.process.isRunning { kill(server.process.processIdentifier, SIGKILL) }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
     }
 
     private static func ephemeralPort() throws -> Int {

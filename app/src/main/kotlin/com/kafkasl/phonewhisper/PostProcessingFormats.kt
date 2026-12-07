@@ -6,7 +6,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal data class PostProcessingFormat(val id: String, val name: String, val instructions: String) {
-    // The existing persisted cleanup ID is deliberately always the no-LLM path.
+    // Indicates whether this format supplies custom or structured instructions (used by CloudCleanup; LfmFormatEngine runs on all formats including "cleanup").
     val usesLanguageModel: Boolean get() = id != "cleanup" && instructions.isNotBlank()
     val localLayoutKind: LocalLayoutKind? get() = when (id) {
         "list" -> LocalLayoutKind.LIST

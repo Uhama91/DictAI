@@ -21,9 +21,20 @@ enum LocalModelLocation {
     }
 }
 
+/// Thread-safe cancellation token for one download and its detached SHA-256 verification.
+private final class TransferToken: @unchecked Sendable {
+    let id = UUID()
+    private let lock = NSLock()
+    private var cancelled = false
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+    func cancel() { lock.lock(); cancelled = true; lock.unlock() }
+}
+
 /// Downloads `LFM3-1.7B-QAD-Q4_0.gguf` once, verifies its exact byte length and SHA-256, then publishes it atomically.
 @MainActor final class LocalModelStore: ObservableObject {
     typealias SessionFactory = (URLSessionDelegate) -> URLSession
+    typealias DeleteHandler = @Sendable () -> Void
+    typealias ModelPublisher = @Sendable (URL, URL, LocalLlmModelArtifact, @Sendable () -> Bool) throws -> Void
     let root: URL
     let artifact: LocalLlmModelArtifact
     @Published private(set) var installed = false
@@ -31,16 +42,22 @@ enum LocalModelLocation {
     @Published private(set) var progress: Double = 0
     @Published private(set) var statusText = ""
     @Published private(set) var modelURL: URL?
+    private let onDelete: DeleteHandler
+    private let publisher: ModelPublisher
     private let makeSession: SessionFactory
     private var session: URLSession?
     private var task: URLSessionDownloadTask?
     private var delegate: LocalModelDownloadDelegate?
-    private var transfer = UUID()
+    private var transfer = TransferToken()
 
     init(root: URL? = nil, artifact: LocalLlmModelArtifact = .lfm3,
+         onDelete: @escaping DeleteHandler = { Task { await LocalLlmService.shared.shutdown() } },
+         publisher: @escaping ModelPublisher = { try LocalModelStore.publish(part: $0, target: $1, artifact: $2, isCancelled: $3) },
          sessionFactory: @escaping SessionFactory = { URLSession(configuration: .ephemeral, delegate: $0, delegateQueue: nil) }) {
         self.root = root ?? LocalModelLocation.root
         self.artifact = artifact
+        self.onDelete = onDelete
+        self.publisher = publisher
         self.makeSession = sessionFactory
         refresh()
     }
@@ -49,10 +66,12 @@ enum LocalModelLocation {
     var partURL: URL { targetURL.appendingPathExtension("part") }
 
     func refresh() {
-        installed = LocalModelLocation.installedURL(for: artifact, root: root) != nil
-        modelURL = installed ? targetURL : nil
-        guard !downloading, statusText.isEmpty else { return }
-        statusText = installed ? "Modèle LFM3 1.7B installé sur ce Mac."
+        let wasInstalled = installed
+        let nowInstalled = LocalModelLocation.installedURL(for: artifact, root: root) != nil
+        installed = nowInstalled
+        modelURL = nowInstalled ? targetURL : nil
+        guard !downloading, (statusText.isEmpty || wasInstalled != nowInstalled) else { return }
+        statusText = nowInstalled ? "Modèle LFM3 1.7B installé sur ce Mac."
             : "Téléchargez LFM3 1.7B une seule fois (1 Go) : il reste sur ce Mac."
     }
 
@@ -66,16 +85,16 @@ enum LocalModelLocation {
             return
         }
         downloading = true; progress = 0; statusText = "Téléchargement de LFM3 1.7B…"
-        let token = UUID(); transfer = token
+        let token = TransferToken(); transfer = token
         let delegate = LocalModelDownloadDelegate(partURL: partURL, onProgress: { [weak self] value in
             Task { @MainActor [weak self] in
-                guard let self, self.transfer == token else { return }
+                guard let self, self.transfer.id == token.id, !token.isCancelled else { return }
                 self.progress = value
             }
         }, onFinish: { [weak self] result in
             Task { @MainActor [weak self] in
-                guard let self, self.transfer == token else { return }
-                self.finish(result)
+                guard let self, self.transfer.id == token.id, !token.isCancelled else { return }
+                self.finish(result, token: token)
             }
         })
         let session = makeSession(delegate)
@@ -85,7 +104,8 @@ enum LocalModelLocation {
     }
 
     func cancel() {
-        transfer = UUID()
+        transfer.cancel()
+        transfer = TransferToken()
         task?.cancel(); session?.invalidateAndCancel()
         task = nil; session = nil; delegate = nil
         if downloading { downloading = false; progress = 0; statusText = "Téléchargement annulé." }
@@ -94,6 +114,7 @@ enum LocalModelLocation {
 
     func delete() {
         cancel()
+        onDelete()
         do {
             if FileManager.default.fileExists(atPath: targetURL.path) { try FileManager.default.removeItem(at: targetURL) }
             installed = false; modelURL = nil; statusText = "Modèle supprimé. Cet espace disque est libéré."
@@ -102,7 +123,7 @@ enum LocalModelLocation {
         }
     }
 
-    private func finish(_ result: Result<Void, Error>) {
+    private func finish(_ result: Result<Void, Error>, token: TransferToken) {
         session?.finishTasksAndInvalidate(); session = nil; task = nil; delegate = nil
         switch result {
         case .failure(let error):
@@ -112,11 +133,25 @@ enum LocalModelLocation {
             try? FileManager.default.removeItem(at: partURL)
         case .success:
             statusText = "Vérification de l’intégrité du modèle…"
-            let part = partURL, target = targetURL, artifact = artifact
-            Task {
+            let part = partURL, target = targetURL, artifact = artifact, publisher = self.publisher
+            Task { @MainActor [weak self] in
                 let outcome = await Task.detached(priority: .userInitiated) {
-                    Result { try LocalModelStore.publish(part: part, target: target, artifact: artifact) }
+                    Result { try publisher(part, target, artifact, { token.isCancelled }) }
                 }.value
+                guard let self else {
+                    if case .success = outcome { try? FileManager.default.removeItem(at: target) }
+                    try? FileManager.default.removeItem(at: part)
+                    return
+                }
+                guard self.transfer.id == token.id, !token.isCancelled else {
+                    if case .success = outcome, !self.installed {
+                        try? FileManager.default.removeItem(at: target)
+                    }
+                    if !self.downloading {
+                        try? FileManager.default.removeItem(at: part)
+                    }
+                    return
+                }
                 self.apply(outcome)
             }
         }
@@ -136,25 +171,36 @@ enum LocalModelLocation {
         }
     }
 
-    private nonisolated static func publish(part: URL, target: URL, artifact: LocalLlmModelArtifact) throws {
+    internal nonisolated static func publish(part: URL, target: URL, artifact: LocalLlmModelArtifact,
+                                             isCancelled: () -> Bool = { false }) throws {
+        if isCancelled() { throw CancellationError() }
         let attributes = try FileManager.default.attributesOfItem(atPath: part.path)
         let size = (attributes[.size] as? NSNumber)?.int64Value ?? -1
         guard size == artifact.expectedSizeBytes else {
             throw DataError.invalid("Le fichier téléchargé est incomplet (\(max(0, size)) octets sur \(artifact.expectedSizeBytes)). Le modèle n’est pas installé.")
         }
-        guard try sha256(of: part) == artifact.sha256 else {
+        guard try sha256(of: part, isCancelled: isCancelled) == artifact.sha256 else {
             throw DataError.invalid("L’empreinte SHA-256 du modèle est invalide. Le fichier a été supprimé.")
         }
+        if isCancelled() { throw CancellationError() }
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: target.path) { try FileManager.default.removeItem(at: target) }
+        if isCancelled() { throw CancellationError() }
         try FileManager.default.moveItem(at: part, to: target)
+        if isCancelled() {
+            try? FileManager.default.removeItem(at: target)
+            throw CancellationError()
+        }
     }
 
-    private nonisolated static func sha256(of url: URL) throws -> String {
+    private nonisolated static func sha256(of url: URL, isCancelled: () -> Bool) throws -> String {
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hasher = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty { hasher.update(data: chunk) }
+        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+            if isCancelled() { throw CancellationError() }
+            hasher.update(data: chunk)
+        }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
