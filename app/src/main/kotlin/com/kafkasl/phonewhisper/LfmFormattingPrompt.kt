@@ -5,7 +5,8 @@ package com.kafkasl.phonewhisper
  * Untrusted dictation text is always enclosed in `<transcript>...</transcript>` with control tokens neutralized.
  */
 internal object LfmFormattingPrompt {
-    const val JSON_TEXT_GBNF = """root ::= "{\"text\":\"" chars "\"}"
+    const val JSON_TEXT_GBNF = """root ::= "{" ws "\"text\"" ws ":" ws "\"" chars "\"" ws "}"
+ws ::= [ \t\n]*
 chars ::= char*
 char ::= [^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" hex hex hex hex)
 hex ::= [0-9a-fA-F]"""
