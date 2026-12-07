@@ -32,10 +32,12 @@ android {
         buildConfigField("boolean", "LOCAL_FORMAT_PROTOTYPE", localFormatPrototype.toString())
         buildConfigField("String", "SYNC_SUPABASE_URL", quotedConfig(syncSupabaseUrl.get()))
         buildConfigField("String", "SYNC_SUPABASE_PUBLISHABLE_KEY", quotedConfig(syncPublishableKey.get()))
-        // The same applicationId was also published by the Gemma pilots up to code 41.
-        // Keep updates newer than those builds so Android preserves the installed app's data.
-        versionCode = 47
-        versionName = "0.9.18-dictai"
+        // The same applicationId was also published by the Gemma pilots up to code 41, then by
+        // the 0.9.19-dictai build on code 48. Keep versionCode strictly above all of them, or
+        // HyperOS silently refuses the install ("Application non installée" /
+        // INSTALL_FAILED_VERSION_DOWNGRADE) instead of preserving the installed app's data.
+        versionCode = 49
+        versionName = "0.9.20-dictai"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk { abiFilters += "arm64-v8a" }
