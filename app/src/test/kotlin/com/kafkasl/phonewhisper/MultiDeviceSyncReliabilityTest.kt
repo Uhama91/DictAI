@@ -25,11 +25,11 @@ class MultiDeviceSyncReliabilityTest {
         tablet = IsolatedDeviceContext(RuntimeEnvironment.getApplication(), "tablet-${UUID.randomUUID()}")
     }
 
-    @Test fun `remote replica with newer formatting_engine local and future pref still merges vocabulary without data_error`() {
+    @Test fun `remote replica with newer formatting_engine future enum and future pref still merges vocabulary without data_error`() {
         val store = PreferenceSyncStore(tablet, account)
         val remote = SyncDocument(emptyMap()).record(
             mapOf(
-                "pref:formatting_engine" to "local",
+                "pref:formatting_engine" to "neural_v9",
                 "pref:cloud_cleanup_model" to "lfm3-future-model",
                 "pref:future_postprocess_flag" to "enabled",
                 "pref:dictation_language" to "en",
@@ -46,12 +46,12 @@ class MultiDeviceSyncReliabilityTest {
         assertEquals("poco => Poco F7", prefs.getString("vocab_raw", null))
         // Forward-compatible remote entries MUST be preserved in the CRDT so the tablet does not wipe them.
         assertEquals("enabled", merged.liveValues()["pref:future_postprocess_flag"])
-        assertEquals("local", merged.liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", merged.liveValues()["pref:formatting_engine"])
         assertEquals("lfm3-future-model", merged.liveValues()["pref:cloud_cleanup_model"])
 
         val captured = store.captureLocal()
         assertEquals("lfm3-future-model", captured.liveValues()["pref:cloud_cleanup_model"])
-        assertEquals("local", captured.liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", captured.liveValues()["pref:formatting_engine"])
         assertEquals("enabled", captured.liveValues()["pref:future_postprocess_flag"])
     }
 
@@ -61,7 +61,7 @@ class MultiDeviceSyncReliabilityTest {
             mapOf(
                 "pref:future_flag" to "enabled",
                 "pref:cloud_cleanup_model" to "lfm3-future-model",
-                "pref:formatting_engine" to "local",
+                "pref:formatting_engine" to "neural_v9",
                 "pref:dictation_language" to "fr",
             ),
             phoneActor,
@@ -73,7 +73,7 @@ class MultiDeviceSyncReliabilityTest {
         val merged1 = store.mergeRemote(listOf(sync1Remote))
         assertEquals("enabled", merged1.liveValues()["pref:future_flag"])
         assertEquals("lfm3-future-model", merged1.liveValues()["pref:cloud_cleanup_model"])
-        assertEquals("local", merged1.liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", merged1.liveValues()["pref:formatting_engine"])
 
         // Sync #2 (remote adds a new vocabulary item while keeping the forward-compat prefs)
         val sync2Remote = sync1Remote.record(
@@ -86,12 +86,12 @@ class MultiDeviceSyncReliabilityTest {
         assertEquals("pad7 => Pad 7", tablet.getSharedPreferences("whisperpin", Context.MODE_PRIVATE).getString("vocab_raw", null))
         assertEquals("enabled", merged2.liveValues()["pref:future_flag"])
         assertEquals("lfm3-future-model", merged2.liveValues()["pref:cloud_cleanup_model"])
-        assertEquals("local", merged2.liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", merged2.liveValues()["pref:formatting_engine"])
 
         val captured2 = store.captureLocal()
         assertEquals("enabled", captured2.liveValues()["pref:future_flag"])
         assertEquals("lfm3-future-model", captured2.liveValues()["pref:cloud_cleanup_model"])
-        assertEquals("local", captured2.liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", captured2.liveValues()["pref:formatting_engine"])
     }
 
     @Test fun `unsupported remote cloud_cleanup_model leaves local setting untouched and local edit overrides cleanly`() {
@@ -107,7 +107,7 @@ class MultiDeviceSyncReliabilityTest {
         val remote = initialLocal.record(
             mapOf(
                 "pref:cloud_cleanup_model" to "lfm3-future-model",
-                "pref:formatting_engine" to "local",
+                "pref:formatting_engine" to "neural_v9",
             ),
             phoneActor,
         )
@@ -118,9 +118,9 @@ class MultiDeviceSyncReliabilityTest {
         assertEquals("cloud", prefs.getString("formatting_engine", null))
         // CRDT preserves remote values while local remains unchanged.
         assertEquals("lfm3-future-model", merged.liveValues()["pref:cloud_cleanup_model"])
-        assertEquals("local", merged.liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", merged.liveValues()["pref:formatting_engine"])
         assertEquals("lfm3-future-model", store.captureLocal().liveValues()["pref:cloud_cleanup_model"])
-        assertEquals("local", store.captureLocal().liveValues()["pref:formatting_engine"])
+        assertEquals("neural_v9", store.captureLocal().liveValues()["pref:formatting_engine"])
 
         // Once Pad 7 user explicitly edits local settings, captureLocal must emit the new local choices.
         prefs.edit()
@@ -165,7 +165,7 @@ class MultiDeviceSyncReliabilityTest {
                 "pref:dictation_language" to "es",
                 "pref:number_style" to "ROMAN",
                 "pref:cloud_cleanup_model" to "lfm3-future-model",
-                "pref:formatting_engine" to "local",
+                "pref:formatting_engine" to "neural_v9",
             ),
             phoneActor,
         )

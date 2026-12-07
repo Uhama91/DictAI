@@ -699,11 +699,16 @@ class OverlayService : Service() {
     private fun startRec() {
         dismissFloatingMenu()
         val requestedAt = SystemClock.elapsedRealtime()
-        val cloudRequested = prefs.formattingEngine == "cloud" && prefs.cloudCleanupEnabled
+        val engineChoice = prefs.formattingEngine
+        val selectedFormat = PostProcessingFormats(this).selected()
+        val cloudRequested = engineChoice == "cloud" && prefs.cloudCleanupEnabled
         val targetSensitive = cloudRequested && runCatching {
             InjectionGateway.current()?.isActiveTargetSensitive() ?: true
         }.getOrDefault(true)
         val cloudPolicy = CloudSensitiveTargetPolicy.snapshot(cloudRequested, targetSensitive)
+        if (engineChoice == "local" && LfmFormatEngine.isModelInstalled(this)) {
+            LfmFormatEngine.warm(this)
+        }
         val selectedModel = TranscriptionEngine.selectedModelName(this)
         when (RecordingStartGate.decide(
             localLoading = localLoading.get(),
@@ -735,6 +740,8 @@ class OverlayService : Service() {
             cloudModel = prefs.cloudModel(),
             numberStyle = prefs.numberStyle,
             lightTextCleanup = prefs.lightTextCleanup,
+            formattingEngine = engineChoice,
+            selectedFormat = selectedFormat,
         )
         val bufSize = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -1106,7 +1113,7 @@ class OverlayService : Service() {
     )
 
     /** Per-recording snapshot: changing settings while dictating cannot change that result. */
-    private data class RecordingOptions(
+    private data class RecordingOptions @JvmOverloads constructor(
         val language: DictationLanguage,
         val asrMode: DictationAsrMode,
         val cloudCleanupEnabled: Boolean,
@@ -1114,6 +1121,8 @@ class OverlayService : Service() {
         val cloudModel: CuratedCloudModel,
         val numberStyle: NumberStyle = NumberStyle.DIGITS,
         val lightTextCleanup: Boolean = true,
+        val formattingEngine: String = "off",
+        val selectedFormat: PostProcessingFormat = PostProcessingFormats.builtins.first(),
     )
 
     private fun processStoppedRecording(capture: RecordingCapture) {
@@ -1157,17 +1166,40 @@ class OverlayService : Service() {
             }
             return
         }
-        val cloudText = if (!localText.isNullOrBlank() && capture.options.cloudCleanupEnabled &&
-            !editableTranscript.hasUserEdits()) {
+        val localRequested = capture.options.formattingEngine == "local"
+        val lfmModelInstalled = localRequested && LfmFormatEngine.isModelInstalled(this)
+        val lfmText = if (!localText.isNullOrBlank() && localRequested && !editableTranscript.hasUserEdits()) {
+            if (!lfmModelInstalled) {
+                toast("Modèle local LFM3 non installé · texte conservé.")
+                null
+            } else {
+                main.post {
+                    if (isCurrentRun(run) && !run.cancellation.isCancelled) {
+                        run.formatStage = "Traitement local (${capture.options.selectedFormat.name})…"
+                        currentAnchor?.let(::positionLivePanel)
+                    }
+                }
+                LfmFormatEngine.format(
+                    context = this,
+                    transcript = localText,
+                    format = capture.options.selectedFormat,
+                    language = capture.options.language,
+                    protectedTerms = protectedVocabularyTerms(localText),
+                    cancellation = run.cancellation,
+                )
+            }
+        } else null
+        val cloudText = if (!localText.isNullOrBlank() && capture.options.formattingEngine == "cloud" &&
+            capture.options.cloudCleanupEnabled && !editableTranscript.hasUserEdits()) {
             SecureCredentialStore(this).load()?.let { credential ->
                 main.post {
                     if (isCurrentRun(run) && !run.cancellation.isCancelled) {
-                        run.formatStage = "Correction cloud en cours…"
+                        run.formatStage = "Correction cloud (${capture.options.selectedFormat.name})…"
                         currentAnchor?.let(::positionLivePanel)
                     }
                 }
                 CloudCleanup().clean(localText, capture.options.language, capture.options.cloudModel,
-                    credential, run.cancellation)?.takeIf { corrected ->
+                    credential, run.cancellation, capture.options.selectedFormat)?.takeIf { corrected ->
                     protectedVocabularyTerms(localText).all { term ->
                         Regex(Regex.escape(term)).findAll(corrected).count() >= Regex(Regex.escape(term)).findAll(localText).count()
                     }
@@ -1175,9 +1207,16 @@ class OverlayService : Service() {
             }
         } else null
         if (run.cancellation.isCancelled) return
+        val formattedText = lfmText ?: cloudText
         val outcome = when {
-            cloudText != null -> "Correction cloud appliquée"
             editableTranscript.hasUserEdits() -> "Retouches conservées"
+            localRequested -> when {
+                localText.isNullOrBlank() -> "Sans correction IA"
+                !lfmModelInstalled -> "Modèle local absent · texte conservé"
+                lfmText != null -> "Traitement local appliqué"
+                else -> "Traitement local indisponible · texte conservé"
+            }
+            cloudText != null -> "Correction cloud appliquée"
             capture.options.cloudCleanupEnabled -> "Correction indisponible · texte conservé"
             else -> "Sans correction IA"
         }
@@ -1187,14 +1226,25 @@ class OverlayService : Service() {
                 currentAnchor?.let(::positionLivePanel)
             }
         }
-        if (capture.options.cloudCleanupEnabled && !editableTranscript.hasUserEdits() &&
-            cloudText == null && !localText.isNullOrBlank()) toast("Correction indisponible : texte conservé.")
+        if (!editableTranscript.hasUserEdits() && !localText.isNullOrBlank()) {
+            if (localRequested && lfmModelInstalled && lfmText == null) {
+                toast("Traitement local indisponible : texte conservé.")
+            } else if (capture.options.cloudCleanupEnabled && cloudText == null) {
+                toast("Correction indisponible : texte conservé.")
+            }
+        }
         val postprocessMs = SystemClock.elapsedRealtime() - formatStarted
-        Log.i(TAG, "event=postprocess engine=cloud_or_off outcome=${if (cloudText != null) "corrected" else "original"} elapsed_ms=$postprocessMs")
-        var finalText = cloudText?.let {
-            NumberFormatting.apply(it, capture.options.language, capture.options.numberStyle, protectedVocabularyTerms(it))
+        Log.i(TAG, "event=postprocess engine=${capture.options.formattingEngine} format=${capture.options.selectedFormat.id} outcome=${if (formattedText != null) "formatted" else "original"} elapsed_ms=$postprocessMs")
+        val proseFormat = capture.options.selectedFormat.id in setOf("cleanup", "corrected")
+        var finalText = formattedText?.let {
+            if (proseFormat) {
+                NumberFormatting.apply(it, capture.options.language, capture.options.numberStyle, protectedVocabularyTerms(it))
+            } else {
+                it
+            }
         } ?: localText
-        if (!finalText.isNullOrBlank() && !editableTranscript.hasUserEdits() && NoteImageMarkers.markers(finalText).isEmpty()) {
+        if (!finalText.isNullOrBlank() && !editableTranscript.hasUserEdits() && NoteImageMarkers.markers(finalText).isEmpty() &&
+            (formattedText == null || proseFormat)) {
             finalText = FinalPunctuation.apply(finalText, "cleanup")
         }
         if (!finalText.isNullOrBlank() && prefs.trailingSpace) finalText += " "
@@ -1233,17 +1283,21 @@ class OverlayService : Service() {
                             val diagnostic = PostprocessingDiagnostic.report(
                                 version = BuildConfig.VERSION_NAME,
                                 timestampMs = System.currentTimeMillis(),
-                                formatId = "cleanup",
+                                formatId = capture.options.selectedFormat.id,
                                 requested = when {
+                                    localRequested -> PostprocessingDiagnostic.Requested.LOCAL
                                     capture.options.cloudCleanupEnabled || capture.options.cloudSuppressedForSensitiveTarget -> PostprocessingDiagnostic.Requested.CLOUD
                                     else -> PostprocessingDiagnostic.Requested.OFF
                                 },
                                 applied = when {
+                                    lfmText != null -> PostprocessingDiagnostic.Applied.LOCAL_LLM
                                     cloudText != null -> PostprocessingDiagnostic.Applied.CLOUD
                                     else -> PostprocessingDiagnostic.Applied.ORIGINAL
                                 },
                                 local = null,
-                                runtime = "not-loaded",
+                                runtime = if (localRequested) {
+                                    if (lfmModelInstalled) "arm64-baseline" else "model-missing"
+                                } else "not-loaded",
                                 postprocessMs = postprocessMs,
                                 stopToPublicationMs = run.stoppedAtMs.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it },
                                 finalText = outText,
@@ -1252,7 +1306,7 @@ class OverlayService : Service() {
                                 lightTextCleanup = lightCleanupApplied,
                             )
                             prefs.recordPostprocessingDiagnostic(diagnostic,
-                                formatRequested = false)
+                                formatRequested = capture.options.formattingEngine != "off")
                         }.onFailure {
                             Log.w(TAG, "event=postprocess_diagnostic outcome=unavailable type=${it.javaClass.simpleName}")
                         }
@@ -4490,15 +4544,52 @@ class OverlayService : Service() {
             NotesView.Unfiled -> "Sans dossier"
             is NotesView.Folder -> notes.getFolder(actualView.id)?.name ?: "Mes notes"
         }
-        if (actualView == NotesView.Root) entries += MenuEntry("Historique des dictées", {
-            dismissFloatingMenu()
-            startActivity(Intent(this, DictationHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        })
+        if (actualView == NotesView.Root) {
+            entries += MenuEntry("Historique des dictées", {
+                dismissFloatingMenu()
+                startActivity(Intent(this, DictationHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            })
+            if (prefs.formattingEngine != "off") {
+                val activeFormat = PostProcessingFormats(this).selected()
+                entries += MenuEntry(
+                    "Mode : ${activeFormat.name}",
+                    { showFormatPickerMenu() },
+                    subtitle = "Changer le mode de mise en forme",
+                )
+            }
+        }
         showFloatingMenu(title, entries, goBack = if (actualView == NotesView.Root) null else {
             { showNotesOverlay(NotesView.Root) }
         })
         notesMenuVisible = floatingMenu != null
         maybePromptFolderChoice()
+    }
+
+    private fun showFormatPickerMenu() {
+        val formats = PostProcessingFormats(this)
+        val selectedId = formats.selected().id
+        val entries = formats.all().map { format ->
+            val prefix = if (format.id == selectedId) "✓ " else ""
+            MenuEntry(
+                label = "$prefix${format.name}",
+                subtitle = formatMenuSubtitle(format),
+                click = {
+                    formats.select(format)
+                    PreferenceSyncCoordinator.get(this).requestSync()
+                    toast("Mode : ${format.name}")
+                    dismissFloatingMenu()
+                },
+            )
+        } + MenuEntry("← Retour", { showNotesOverlay(NotesView.Root) })
+        showFloatingMenu("Mode de mise en forme", entries, goBack = { showNotesOverlay(NotesView.Root) })
+    }
+
+    private fun formatMenuSubtitle(format: PostProcessingFormat): String? = when (format.id) {
+        "cleanup" -> "Ponctuation et orthographe, sans restructurer"
+        "corrected" -> "Correction complète et paragraphes"
+        "list" -> "Organisation en liste à puces"
+        "email" -> "Structure d’e-mail complète"
+        else -> format.instructions.take(64).takeIf { it.isNotBlank() }
     }
 
     private fun appendNoteEntries(entries: MutableList<MenuEntry>, values: List<TranscriptNote>, returnView: NotesView) {

@@ -7,7 +7,7 @@ class TextFormatChoiceTest {
     @Test fun existingPlainTextSelectionCannotStartLocalOrCloudCleanupEvenForAVeryLongNote() {
         val plain = PostProcessingFormats.builtins.first()
         assertEquals("cleanup", plain.id)
-        assertEquals("Texte", plain.name)
+        assertEquals("Mise en forme rapide", plain.name)
         assertFalse(plain.usesLanguageModel)
         assertNull(plain.localLayoutKind)
         // Persisted ID governs the route even if an old name or instruction survives elsewhere.

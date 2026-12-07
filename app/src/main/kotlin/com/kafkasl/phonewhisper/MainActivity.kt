@@ -57,6 +57,9 @@ class MainActivity : AppCompatActivity() {
     private var audioRowSub: TextView? = null
     private var accRowSub: TextView? = null
     private var overlayRowSub: TextView? = null
+    private var activeModeSub: TextView? = null
+    private var localModelSub: TextView? = null
+    private var formattingSummarySub: TextView? = null
     private var modelContainer: LinearLayout? = null
 
     private val modelRows = mutableMapOf<String, ModelRowViews>()
@@ -116,6 +119,9 @@ class MainActivity : AppCompatActivity() {
         audioRowSub = null
         accRowSub = null
         overlayRowSub = null
+        activeModeSub = null
+        localModelSub = null
+        formattingSummarySub = null
         modelContainer = null
         modelRows.clear()
         updateBannerContainer = null
@@ -252,7 +258,9 @@ class MainActivity : AppCompatActivity() {
             }
         })
         root.addView(homeAccessRow("Dictée", dictationSummary(), R.drawable.ic_mic, minHeightDp = 94) { navigateTo(Screen.DICTATION) })
-        root.addView(homeAccessRow("Correction du texte", formattingSummary(), android.R.drawable.ic_menu_edit, minHeightDp = 94) { navigateTo(Screen.FORMATTING) })
+        root.addView(homeAccessRow("Correction du texte", formattingSummary(), android.R.drawable.ic_menu_edit, minHeightDp = 94) { navigateTo(Screen.FORMATTING) }.also {
+            formattingSummarySub = it.findViewWithTag("subtitle")
+        })
         root.addView(homeAccessRow("Préférences", "", android.R.drawable.ic_menu_preferences, minHeightDp = 94) {
             navigateTo(Screen.PREFERENCES)
         })
@@ -486,7 +494,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(navigationHeader("Correction du texte"))
         root.addView(sectionHeader("Correction facultative"))
         root.addView(TextView(this).apply {
-            text = "La transcription reste sur l’appareil. La correction cloud améliore la ponctuation et corrige les fautes évidentes en conservant vos mots et le sens."
+            text = "La transcription reste sur l’appareil. La correction locale (LFM3 1.7B) fonctionne 100 % hors-ligne ; la correction cloud passe par OpenRouter."
             textSize = 15f
             setTextColor(palette.inkMuted)
             setPadding(0, 0, 0, dp(16))
@@ -495,6 +503,16 @@ class MainActivity : AppCompatActivity() {
         val engineRow = settingsRow("Correction IA", engineLabel(preferences))
         engineRow.setOnClickListener { showEngineDialog(engineRow) }
         root.addView(engineRow)
+        val modeRow = settingsRow("Mode actif", PostProcessingFormats(this).selected().name) {
+            startActivity(Intent(this, PostProcessingFormatsActivity::class.java))
+        }
+        activeModeSub = modeRow.findViewWithTag("subtitle")
+        root.addView(modeRow)
+        val localRow = settingsRow("Modèle local (LFM3 1.7B)", localModelStatusLabel()) {
+            startActivity(Intent(this, LocalLlmSettingsActivity::class.java))
+        }
+        localModelSub = localRow.findViewWithTag("subtitle")
+        root.addView(localRow)
         root.addView(settingsRow("Modèle cloud", preferences.cloudModel().label) { showCloudModelDialog() })
         val credentialStore = SecureCredentialStore(this)
         root.addView(settingsRow("Clé OpenRouter",
@@ -593,9 +611,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun engineLabel(preferences: PersistencePrefs): String = when (preferences.formattingEngine) {
+        "local" -> "Local · LFM3 1.7B (hors-ligne)"
         "cloud" -> "Cloud · OpenRouter"
         else -> "Désactivé · vocabulaire et nombres conservés"
     }
+
+    private fun localModelStatusLabel(): String =
+        if (LfmFormatEngine.isModelInstalled(this)) "Installé · prêt hors-ligne" else "Non installé · ~0,98 Go"
 
     private fun dictationSummary(): String {
         val model = ModelDownloader.reconcileSelectedModel(this)
@@ -620,9 +642,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEngineDialog(row: LinearLayout) {
         val preferences = PersistencePrefs(this)
-        val values = listOf("cloud", "off")
+        val values = listOf("local", "cloud", "off")
         val labels = values.map {
             when (it) {
+                "local" -> "Local — LFM3 1.7B (hors-ligne)"
                 "cloud" -> "Cloud — OpenRouter"
                 else -> "Désactivé"
             }
@@ -773,6 +796,9 @@ class MainActivity : AppCompatActivity() {
         audioRowSub?.text = if (audio) "Autorisé" else "À autoriser"
         accRowSub?.text = accessibilityStatus.subtitle
         overlayRowSub?.text = overlayStatusLabel()
+        activeModeSub?.text = PostProcessingFormats(this).selected().name
+        localModelSub?.text = localModelStatusLabel()
+        formattingSummarySub?.text = formattingSummary()
 
         refreshAllCards()
     }

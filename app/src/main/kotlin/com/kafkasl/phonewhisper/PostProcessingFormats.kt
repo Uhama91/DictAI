@@ -26,8 +26,10 @@ internal class PostProcessingFormats(context: Context) {
         }
     }.getOrDefault(emptyList())
     fun all() = builtins + custom()
-    // Retained for sync compatibility; historical selections never affect runtime correction.
-    fun selected() = builtins.first()
+    fun selected(): PostProcessingFormat {
+        val id = prefs.getString("selected", null)
+        return all().firstOrNull { it.id == id } ?: builtins.first()
+    }
     fun select(format: PostProcessingFormat) { prefs.edit().putString("selected", format.id).apply() }
     fun save(id: String?, name: String, instructions: String) {
         require(name.isNotBlank() && name.length <= 60 && instructions.isNotBlank() && instructions.length <= 4000)
@@ -45,7 +47,7 @@ internal class PostProcessingFormats(context: Context) {
     }
     companion object {
         val builtins = listOf(
-            PostProcessingFormat("cleanup", "Texte", ""),
+            PostProcessingFormat("cleanup", "Mise en forme rapide", ""),
             PostProcessingFormat("corrected", "Texte corrigé", "Correct clear spelling and agreement mistakes and remove accidental repetitions and spoken fillers. Preserve the original vocabulary, content, names, numbers and negations. Structure long prose into paragraphs by idea. Do not summarize, invent information or add email sections."),
             PostProcessingFormat("list", "Liste à puces", "Organize the dictated items as a plain-text bulleted list using •. Keep all information and do not invent items."),
             PostProcessingFormat("email", "Mail", "Format as an email. Structure the body into paragraphs by idea, with a greeting and a closing only when supported by the dictation. Correct clear spelling mistakes and accidental repetitions while preserving content, names, numbers and negations. Do not invent a recipient, sender, subject facts or signature."),

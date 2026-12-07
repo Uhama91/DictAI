@@ -325,7 +325,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
                     editor.remove("formatting_engine").remove("cloud_cleanup_enabled")
                 }
             } else {
-                // Unsupported formatting_engine (e.g. "local"): keep local SharedPreferences untouched and record baseline.
+                // Unsupported formatting_engine (e.g. future enum): keep local SharedPreferences untouched and record baseline.
                 nextBaselines["pref:formatting_engine"] = currentLocalBaseline("formatting_engine", preferences.all)
             }
         }
@@ -385,7 +385,8 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         require(requested == null || SyncPreferenceContract.isAllowedLocalFormattingEngine(requested)) { "Invalid local formatting engine" }
         return when {
             requested == "cloud" -> "cloud"
-            requested == "off" || requested == "local" -> "off"
+            requested == "local" -> "local"
+            requested == "off" -> "off"
             legacyEnabled == true -> "cloud"
             else -> "off"
         }
@@ -449,7 +450,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         private val SUPPORTED_DICTATION_LANGUAGES = setOf("fr", "en")
         private val SUPPORTED_NUMBER_STYLES = NumberStyle.entries.map { it.name }.toSet()
         private val SUPPORTED_THEME_MODES = ThemeMode.entries.map { it.preferenceValue }.toSet()
-        private val SUPPORTED_FORMATTING_ENGINES = setOf("cloud", "off")
+        private val SUPPORTED_FORMATTING_ENGINES = setOf("off", "local", "cloud")
         private val SUPPORTED_CLOUD_MODELS = CloudModelCatalog.all.map { it.preferenceValue }.toSet()
         private val knownEnumAllowlists = mapOf(
             "dictation_language" to SUPPORTED_DICTATION_LANGUAGES,

@@ -79,7 +79,7 @@ class PreferenceSyncStoreTest {
         target.mergeRemote(listOf(initial))
         assertEquals("didi => Dydy", prefs(tablet).getString("vocab_raw", null))
         assertEquals("Compte rendu", PostProcessingFormats(tablet).custom().single().name)
-        assertEquals("cleanup", PostProcessingFormats(tablet).selected().id)
+        assertEquals(formatId, PostProcessingFormats(tablet).selected().id)
         assertEquals(formatId, formats(tablet).getString("selected", null))
         prefs(phone).edit().putString("vocab_raw", "").commit()
         formats(phone).edit().putString("custom", "[]").putString("selected", "cleanup").commit()
@@ -247,6 +247,18 @@ class PreferenceSyncStoreTest {
         assertThrows(IllegalStateException::class.java) { store.captureLocal() }
         assertEquals("en", store.captureLocal().liveValues()["pref:dictation_language"])
         assertTrue("Returning an upload document requires a durable journal retry", currentCommits >= 2)
+    }
+
+    @Test fun localFormattingEngineSynchronizesOutboundAndInbound() {
+        prefs(phone).edit().putString("formatting_engine", "local").putBoolean("cloud_cleanup_enabled", false).commit()
+        val captured = PreferenceSyncStore(phone, account).captureLocal()
+        assertEquals("local", captured.liveValues()["pref:formatting_engine"])
+
+        val target = PreferenceSyncStore(tablet, account)
+        target.mergeRemote(listOf(captured))
+        assertEquals("local", prefs(tablet).getString("formatting_engine", null))
+        assertFalse(prefs(tablet).getBoolean("cloud_cleanup_enabled", true))
+        assertEquals("local", PersistencePrefs(tablet).formattingEngine)
     }
 
     private fun remote(values: Map<String, String>) = SyncDocument(emptyMap()).record(values, remoteActor)
