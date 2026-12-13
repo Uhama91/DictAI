@@ -319,6 +319,19 @@ import DictAICore
         rig.cleaner.resolve("Texte à corriger et continuer."); await rig.settle()
         #expect(rig.delivery.texts == ["Texte à corriger et continuer. "])
     }
+    @Test func localEngineAlsoTriggersAutomaticCleanup() async throws {
+        let rig = try Rig()
+        rig.model.library.setPreference("formatting_engine", "local")
+        #expect(rig.model.formattingEngine == "local")
+        rig.model.toggle(); await rig.settle()
+        rig.speech.onText?("texte local")
+        rig.model.toggle(); rig.speech.onFinish?(nil)
+        await rig.settle()
+        #expect(rig.model.state == .cleaning)
+        #expect(rig.cleaner.inputs == ["texte local"])
+        rig.cleaner.resolve("Texte local."); await rig.settle()
+        #expect(rig.delivery.texts == ["Texte local. "])
+    }
     @Test func resumeGestureDuringPauseFinalizationIsNotLost() async throws {
         let rig = try Rig()
         rig.model.toggle(); await rig.settle()

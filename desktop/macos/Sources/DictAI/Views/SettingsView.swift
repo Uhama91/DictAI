@@ -63,12 +63,19 @@ struct SettingsView: View {
                     Text("Le micro et la reconnaissance sont demandés à la première dictée. L’accessibilité permet le raccourci global et l’insertion dans un autre logiciel.").font(.caption).foregroundStyle(Theme.muted)
                     Button("Vérifier à nouveau") { permissionsRevision += 1; model.shortcut.start() }.font(.caption)
                 }.id(permissionsRevision)
-                group("Correction cloud", icon: "wand.and.stars") {
-                    Picker("Correction automatique", selection: preference("formatting_engine", fallback: "off")) {
-                        Text("Désactivé").tag("off"); Text("OpenRouter").tag("cloud")
+                group("Traitement IA (Local & Cloud)", icon: "wand.and.stars") {
+                    Picker("Traitement automatique", selection: preference("formatting_engine", fallback: "off")) {
+                        Text("Désactivé").tag("off")
+                        Text("Local · LFM3 1.7B").tag("local")
+                        Text("Cloud · OpenRouter").tag("cloud")
                     }
-                    Text("La transcription reste locale. Si vous activez OpenRouter, le texte et le vocabulaire utile sont envoyés au modèle choisi pour correction.").font(.caption).foregroundStyle(Theme.muted)
-                    Picker("Modèle", selection: preference("cloud_cleanup_model", fallback: CleanupModel.default.id)) {
+                    Text("Local : le texte ne quitte jamais ce Mac et fonctionne aussi dans les champs sensibles. Cloud : le texte et le vocabulaire utile sont envoyés au modèle choisi. Désactivé : transcription locale, vocabulaire, nombres et nettoyage léger.").font(.caption).foregroundStyle(Theme.muted)
+                    Picker("Mise en forme", selection: preference("selected_format", fallback: "cleanup")) {
+                        ForEach(LocalFormattingMode.all(from: library.document)) { Text($0.name).tag($0.id) }
+                    }.disabled(engine == "off")
+                    LocalModelSettings(store: model.localModel)
+                    Text("Cloud · OpenRouter").font(.system(size: 12, weight: .semibold))
+                    Picker("Modèle cloud", selection: preference("cloud_cleanup_model", fallback: CleanupModel.default.id)) {
                         ForEach(CleanupModel.all) { Text($0.name).tag($0.id) }
                     }
                     HStack {
@@ -96,9 +103,46 @@ struct SettingsView: View {
         }.font(.system(size: 12)).padding(23).frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface, in: RoundedRectangle(cornerRadius: 13))
     }
     private func preference(_ key: String, fallback: String) -> Binding<String> { Binding(get: { library.preference(key, default: fallback) }, set: { library.setPreference(key, $0) }) }
+    private var engine: String { library.preference("formatting_engine", default: "off") }
     private func boolean(_ key: String, fallback: Bool) -> Binding<Bool> { Binding(get: { library.preference(key, default: String(fallback)) == "true" }, set: { library.setPreference(key, String($0)) }) }
     private func permission(_ title: String, allowed: Bool, key: String) -> some View {
         HStack { Label(title + (allowed ? (title == "Reconnaissance vocale" ? " autorisée" : " autorisé") : " à autoriser"), systemImage: allowed ? "checkmark.circle.fill" : "circle"); Spacer(); Button("Réglages Système") { openPrivacy(key) } }
     }
     private func openPrivacy(_ key: String) { if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + key) { NSWorkspace.shared.open(url) } }
+}
+
+/// Local model card: download progress, SHA-256 verification, deletion and llama-server availability.
+struct LocalModelSettings: View {
+    @ObservedObject var store: LocalModelStore
+    private var serverAvailable: Bool { LocalLlmService.locateExecutable() != nil }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(store.installed ? "LFM3 1.7B installé" : "LFM3 1.7B à télécharger",
+                      systemImage: store.installed ? "checkmark.circle.fill" : "arrow.down.circle")
+                Spacer()
+                if store.downloading {
+                    ProgressView(value: max(0, min(1, store.progress))).frame(width: 120)
+                    Button("Annuler") { store.cancel() }
+                } else if store.installed {
+                    Button("Supprimer") { store.delete() }
+                } else {
+                    Button("Télécharger (1 Go)") { store.download() }
+                }
+            }
+            if !store.statusText.isEmpty {
+                Text(store.statusText).font(.caption).foregroundStyle(Theme.muted)
+            }
+            HStack(spacing: 8) {
+                Label(serverAvailable ? "llama-server détecté" : "llama-server introuvable",
+                      systemImage: serverAvailable ? "checkmark.circle.fill" : "exclamationmark.triangle")
+                Spacer()
+                if !serverAvailable {
+                    Text("brew install llama.cpp").font(.system(size: 10, design: .monospaced)).foregroundStyle(Theme.muted)
+                }
+            }
+            Text("Le modèle local reste dans ~/Library/Application Support/DictAI/models. Il n’est jamais inclus dans l’application ni synchronisé.")
+                .font(.caption).foregroundStyle(Theme.muted)
+        }.onAppear { store.refresh() }
+    }
 }

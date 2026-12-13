@@ -4,12 +4,15 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 #if defined(__ANDROID__) && defined(__aarch64__)
@@ -20,12 +23,22 @@
 namespace {
 using Clock = std::chrono::steady_clock;
 int64_t now_ms() { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count(); }
+// Bounded LRU of immutable prompt preludes: avoids re-decoding the system/one-shot
+// tokens on every dictation while capping resident KV state at ~64 MiB.
+constexpr size_t MAX_PREFIX_CACHE_ENTRIES = 4;
+constexpr size_t MAX_PREFIX_STATE_BYTES = 16 * 1024 * 1024;
+constexpr int PREFILL_CHUNK_TOKENS = 512;
+struct PrefixCacheEntry {
+    std::vector<llama_token> tokens;
+    std::vector<uint8_t> state;
+};
 struct Session {
     llama_model *model = nullptr;
     llama_context *context = nullptr;
     std::mutex inference;
     std::atomic<int64_t> cancelled_through{0}, generation{0}, deadline{INT64_MAX};
     std::atomic<bool> closed{false};
+    std::vector<PrefixCacheEntry> prefix_cache;
     ~Session() { if (context) llama_free(context); if (model) llama_model_free(model); }
 };
 std::mutex registry_mutex;
@@ -83,8 +96,13 @@ void quiet_log(ggml_log_level, const char *, void *) {}
 #ifndef DICTAI_ARM82_VARIANT
 jboolean native_supports_arm82(JNIEnv *, jobject) {
 #if defined(__ANDROID__) && defined(__aarch64__)
+#ifndef HWCAP2_I8MM
+#define HWCAP2_I8MM (1UL << 13)
+#endif
     const unsigned long required = HWCAP_ASIMDDP | HWCAP_ASIMDHP | HWCAP_FPHP;
-    return (getauxval(AT_HWCAP) & required) == required ? JNI_TRUE : JNI_FALSE;
+    const bool has_hwcap = (getauxval(AT_HWCAP) & required) == required;
+    const bool has_i8mm = (getauxval(AT_HWCAP2) & HWCAP2_I8MM) == HWCAP2_I8MM;
+    return (has_hwcap && has_i8mm) ? JNI_TRUE : JNI_FALSE;
 #else
     return JNI_FALSE;
 #endif
@@ -101,18 +119,22 @@ jlong native_open(JNIEnv *env, jobject, jbyteArray path_bytes, jint context_size
         auto model_params = llama_model_default_params();
         model_params.n_gpu_layers = 0;
         model_params.load_mode = LLAMA_LOAD_MODE_MMAP;
+        model_params.use_extra_bufts = true;
         s->model = llama_model_load_from_file(path.c_str(), model_params);
         if (!s->model) return 0;
         auto context_params = llama_context_default_params();
         context_params.n_ctx = static_cast<uint32_t>(context_size);
-        context_params.n_batch = 128;
-        context_params.n_ubatch = 128;
+        context_params.n_batch = 512;
+        context_params.n_ubatch = 512;
         context_params.n_seq_max = 1;
         context_params.n_threads = threads;
-        context_params.n_threads_batch = threads;
+        const int32_t hw_cores = static_cast<int32_t>(std::thread::hardware_concurrency());
+        const int32_t batch_cap = hw_cores > 0 ? std::min<int32_t>(hw_cores, 6) : threads;
+        context_params.n_threads_batch = std::max<int32_t>(threads, batch_cap);
         context_params.no_perf = true;
         context_params.offload_kqv = false;
         context_params.op_offload = false;
+        context_params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
         s->context = llama_init_from_model(s->model, context_params);
         if (!s->context) return 0;
         std::lock_guard<std::mutex> lock(registry_mutex);
@@ -138,7 +160,6 @@ jbyteArray native_generate(JNIEnv *env, jobject, jlong handle, jlong generation,
         } reset{*s};
         if (abort_inference(s.get())) return nullptr;
         llama_set_abort_callback(s->context, abort_inference, s.get());
-        llama_memory_clear(llama_get_memory(s->context), true);
         const auto prompt = read_bytes(env, prompt_bytes);
         if (env->ExceptionCheck() || prompt.empty() || prompt.size() > 65536) return nullptr;
         const auto *vocab = llama_model_get_vocab(s->model);
@@ -159,10 +180,6 @@ jbyteArray native_generate(JNIEnv *env, jobject, jlong handle, jlong generation,
             owned.release();
             return true;
         };
-        Sampler penalties(llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f), llama_sampler_free);
-        if (!penalties) return nullptr;
-        for (const auto token : tokens) llama_sampler_accept(penalties.get(), token);
-        if (!add(penalties.release())) return nullptr;
         if (grammar_bytes) {
             const auto grammar = read_bytes(env, grammar_bytes);
             const auto valid = utf8_prefix(grammar);
@@ -171,11 +188,75 @@ jbyteArray native_generate(JNIEnv *env, jobject, jlong handle, jlong generation,
             if (abort_inference(s.get())) return nullptr;
             if (!add(llama_sampler_init_grammar(vocab, grammar.c_str(), "root"))) return nullptr;
         }
-        if (!add(llama_sampler_init_top_k(50)) || !add(llama_sampler_init_temp(0.1f)) ||
-            !add(llama_sampler_init_dist(1234))) return nullptr;
-        for (int offset = 0; offset < count; offset += 128) {
+        // Deterministic greedy decoding: the JSON grammar already constrains every token,
+        // so penalties/top-k/temperature/seed only cost latency on the dictation path.
+        if (!add(llama_sampler_init_greedy())) return nullptr;
+        llama_memory_clear(llama_get_memory(s->context), true);
+        // The system + one-shot prelude is immutable for a given format/language pair, so its
+        // KV state is restored from a bounded LRU instead of being re-decoded on every dictation.
+        static constexpr const char *kTranscriptPrefixMarker = "<|im_start|>user\n<transcript>\n";
+        size_t prefix_len = 0;
+        const auto marker_pos = prompt.rfind(kTranscriptPrefixMarker);
+        if (marker_pos != std::string::npos) {
+            const size_t prefix_bytes = marker_pos + std::strlen(kTranscriptPrefixMarker);
+            int prefix_count = llama_tokenize(vocab, prompt.data(), static_cast<int32_t>(prefix_bytes), nullptr, 0, false, true);
+            if (prefix_count != INT32_MIN && prefix_count < 0) {
+                prefix_count = -prefix_count;
+                std::vector<llama_token> prefix_tokens(static_cast<size_t>(prefix_count));
+                prefix_count = llama_tokenize(vocab, prompt.data(), static_cast<int32_t>(prefix_bytes),
+                                              prefix_tokens.data(), prefix_count, false, true);
+                if (prefix_count > 0) {
+                    const auto limit = std::min<size_t>(static_cast<size_t>(prefix_count), tokens.size());
+                    size_t common = 0;
+                    while (common < limit && prefix_tokens[common] == tokens[common]) ++common;
+                    if (common > 16 && common < static_cast<size_t>(count)) prefix_len = common;
+                }
+            }
+        }
+        int start_offset = 0;
+        if (prefix_len > 0) {
+            auto &cache = s->prefix_cache;
+            const auto hit = std::find_if(cache.begin(), cache.end(), [&](const PrefixCacheEntry &entry) {
+                return entry.tokens.size() == prefix_len && std::equal(entry.tokens.begin(), entry.tokens.end(), tokens.begin());
+            });
+            bool restored = false;
+            if (hit != cache.end()) {
+                const auto restored_size = llama_state_seq_set_data(s->context, hit->state.data(), hit->state.size(), 0);
+                if (restored_size == hit->state.size()) {
+                    if (hit != cache.begin()) std::rotate(cache.begin(), hit, hit + 1);
+                    restored = true;
+                } else {
+                    llama_memory_clear(llama_get_memory(s->context), true);
+                    cache.erase(hit);
+                }
+            }
+            if (restored) {
+                start_offset = static_cast<int>(prefix_len);
+            } else {
+                const std::vector<llama_token> prefix_slice(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(prefix_len));
+                for (int offset = 0; offset < static_cast<int>(prefix_len); offset += PREFILL_CHUNK_TOKENS) {
+                    if (abort_inference(s.get())) return nullptr;
+                    auto batch = llama_batch_get_one(tokens.data() + offset,
+                        std::min(PREFILL_CHUNK_TOKENS, static_cast<int>(prefix_len) - offset));
+                    if (llama_decode(s->context, batch) != 0) return nullptr;
+                }
+                if (!abort_inference(s.get())) {
+                    const size_t state_size = llama_state_seq_get_size(s->context, 0);
+                    if (state_size > 0 && state_size <= MAX_PREFIX_STATE_BYTES) {
+                        std::vector<uint8_t> state(state_size);
+                        const auto copied = llama_state_seq_get_data(s->context, state.data(), state.size(), 0);
+                        if (copied == state_size && !abort_inference(s.get())) {
+                            if (cache.size() >= MAX_PREFIX_CACHE_ENTRIES) cache.pop_back();
+                            cache.insert(cache.begin(), PrefixCacheEntry{prefix_slice, std::move(state)});
+                        }
+                    }
+                }
+                start_offset = static_cast<int>(prefix_len);
+            }
+        }
+        for (int offset = start_offset; offset < count; offset += PREFILL_CHUNK_TOKENS) {
             if (abort_inference(s.get())) return nullptr;
-            auto batch = llama_batch_get_one(tokens.data() + offset, std::min(128, count - offset));
+            auto batch = llama_batch_get_one(tokens.data() + offset, std::min(PREFILL_CHUNK_TOKENS, count - offset));
             if (llama_decode(s->context, batch) != 0) return nullptr;
         }
         auto sink_class = env->GetObjectClass(sink);

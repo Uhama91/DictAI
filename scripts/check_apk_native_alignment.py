@@ -23,6 +23,12 @@ REQUIRED_TRANSCRIBE_BUNDLE_NAMES = ALLOWED_GGML_LIBRARY_NAMES | {
     "libtranscribe.so",
     "libtranscribe_jni.so",
 }
+REQUIRED_LOCAL_LLM_BUNDLE_NAMES = frozenset(
+    {
+        "libdictai_llm.so",
+        "libdictai_llm_arm82.so",
+    }
+)
 
 
 def apk_library_abi_and_name(path: str) -> tuple[str, str] | None:
@@ -94,8 +100,12 @@ def main() -> int:
                 name = lib.rsplit("/", 1)[-1]
 
             lowercase_path = lib.lower()
-            if name in {"libdictai_llm.so", "libdictai_llm_arm82.so", "liblitertlm_jni.so"}:
+            if name == "liblitertlm_jni.so":
                 failures.append(f"{lib}: retired LLM runtime")
+            elif name in REQUIRED_LOCAL_LLM_BUNDLE_NAMES and (
+                abi_and_name is None or abi_and_name[0] != "arm64-v8a"
+            ):
+                failures.append(f"{lib}: local LLM library must be under lib/arm64-v8a")
             elif "llama" in lowercase_path:
                 failures.append(f"{lib}: forbidden llama native library")
             elif "ggml" in lowercase_path and (
@@ -116,6 +126,12 @@ def main() -> int:
                 if missing:
                     failures.append(
                         f"lib/{abi}: incomplete transcribe GGML bundle; missing {', '.join(missing)}"
+                    )
+            if names & REQUIRED_LOCAL_LLM_BUNDLE_NAMES:
+                missing_llm = sorted(REQUIRED_LOCAL_LLM_BUNDLE_NAMES - names)
+                if missing_llm:
+                    failures.append(
+                        f"lib/{abi}: incomplete local LLM bundle; missing {', '.join(missing_llm)}"
                     )
 
     if failures:

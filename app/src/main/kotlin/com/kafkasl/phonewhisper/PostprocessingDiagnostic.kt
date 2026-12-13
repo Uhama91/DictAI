@@ -29,7 +29,7 @@ internal object PostprocessingDiagnostic {
         append("DictAI — dernier post-traitement\n")
         append("Application : $version\n")
         append("Date : ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.ROOT).format(Date(timestampMs))}\n")
-        append("Format : ${when (formatId) { "list" -> "Liste"; "email" -> "Mail"; "cleanup" -> "Texte"; "corrected" -> "Texte corrigé"; else -> "Personnalisé" }}\n")
+        append("Format : ${when (formatId) { "list" -> "Liste"; "email" -> "Mail"; "cleanup" -> "Mise en forme rapide"; "corrected" -> "Texte corrigé"; else -> "Personnalisé" }}\n")
         append("Moteur demandé : ${when (requested) { Requested.LOCAL -> "local"; Requested.CLOUD -> "cloud"; Requested.OFF -> "désactivé" }}\n")
         append("Résultat : ${when (applied) {
             Applied.LOCAL_LLM -> "LLM local appliqué"
@@ -42,7 +42,7 @@ internal object PostprocessingDiagnostic {
             }
         }}\n")
         if (requested == Requested.LOCAL) {
-            append("Modèle : gemma-4-E2B-it.litertlm\n")
+            append("Modèle : ${LfmModelStore.MODEL_FILE}\n")
             append("Calcul : ${runtime.takeIf { it in setOf("arm64-baseline", "arm64-dotprod-fp16", "not-loaded", "loading", "loading-timeout", "model-missing", "gpu-error", "cancellation-pending", "litert-lm-gpu-mtp-thinking-off") } ?: "indéterminé"}\n")
             if (runtime == "litert-lm-gpu-mtp-thinking-off") append("Thinking : désactivé · budget 0 · MTP activé\n")
             modelLoadMs?.takeIf { it >= 0 }?.let { append("Dernier chargement du moteur partagé : $it ms (peut précéder la dictée)\n") }

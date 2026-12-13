@@ -89,6 +89,25 @@ internal fun composeDirectSetText(
     )
 }
 
+internal fun <T> selectBestInsertionCandidate(
+    liveCandidates: List<T>,
+    rememberedCandidate: T?,
+    isFocused: (T) -> Boolean,
+    isKnownEditable: (T) -> Boolean,
+    isKnownFallback: (T) -> Boolean,
+): T? {
+    liveCandidates.firstOrNull { isFocused(it) && isKnownEditable(it) }?.let { return it }
+    liveCandidates.firstOrNull { isFocused(it) }?.let { return it }
+    if (rememberedCandidate != null && isKnownEditable(rememberedCandidate)) {
+        return rememberedCandidate
+    }
+    liveCandidates.firstOrNull { isKnownFallback(it) }?.let { return it }
+    if (rememberedCandidate != null && isKnownFallback(rememberedCandidate)) {
+        return rememberedCandidate
+    }
+    return null
+}
+
 internal fun <T> focusAndReadFresh(
     initiallyFocused: Boolean,
     requestFocus: () -> Boolean,

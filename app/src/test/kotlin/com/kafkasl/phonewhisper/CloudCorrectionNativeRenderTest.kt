@@ -30,7 +30,7 @@ class CloudCorrectionNativeRenderTest {
         render("correction-small", ThemeMode.LIGHT, 320, 720)
     }
 
-    @Test fun engineDialogCanOnlyDisableOrEnableCloudCorrection() {
+    @Test fun engineDialogExposesLocalCloudAndOffChoices() {
         val app = RuntimeEnvironment.getApplication()
         val preferences = PersistencePrefs(app)
         preferences.formattingEngine = "cloud"
@@ -43,12 +43,13 @@ class CloudCorrectionNativeRenderTest {
             while (!clickable.isClickable) clickable = clickable.parent as View
             assertTrue(clickable.performClick())
             val dialog = ShadowDialog.getLatestDialog() as AlertDialog
-            assertEquals(2, dialog.listView.adapter.count)
-            assertEquals("Cloud — OpenRouter", dialog.listView.adapter.getItem(0).toString())
-            assertEquals("Désactivé", dialog.listView.adapter.getItem(1).toString())
+            assertEquals(3, dialog.listView.adapter.count)
+            assertEquals("Local — LFM3 1.7B (hors-ligne)", dialog.listView.adapter.getItem(0).toString())
+            assertEquals("Cloud — OpenRouter", dialog.listView.adapter.getItem(1).toString())
+            assertEquals("Désactivé", dialog.listView.adapter.getItem(2).toString())
             save(dialog.findViewById(androidx.appcompat.R.id.parentPanel)!!, "correction-engine-choice", 390, 520, naturalHeight = true)
-            dialog.listView.performItemClick(null, 1, 1)
-            assertEquals("off", preferences.formattingEngine)
+            dialog.listView.performItemClick(null, 0, 0)
+            assertEquals("local", preferences.formattingEngine)
             assertFalse(preferences.cloudCleanupEnabled)
         } finally { controller.pause().stop().destroy() }
     }

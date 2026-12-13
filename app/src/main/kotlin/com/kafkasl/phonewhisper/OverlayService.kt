@@ -3,9 +3,11 @@ package com.kafkasl.phonewhisper
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.app.AlertDialog
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.res.ColorStateList
@@ -13,6 +15,7 @@ import android.content.res.Configuration
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.Icon
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -38,7 +41,6 @@ import android.text.TextWatcher
 import android.text.InputType
 import android.view.inputmethod.InputMethodManager
 import android.view.inputmethod.BaseInputConnection
-import android.app.AlertDialog
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -185,9 +187,14 @@ class OverlayService : Service() {
         const val ACTION_OPEN_NOTES = "com.uhama.whisperpin.OPEN_NOTES"
         const val ACTION_ARM_MIC = "com.uhama.whisperpin.ARM_MIC"
         const val ACTION_THEME_CHANGED = "com.uhama.whisperpin.THEME_CHANGED"
+        const val ACTION_TOGGLE_MANUAL_HIDE = "com.uhama.whisperpin.TOGGLE_MANUAL_HIDE"
+        const val ACTION_REFRESH_SUPPRESSION = "com.uhama.whisperpin.REFRESH_SUPPRESSION"
+        const val ACTION_REFRESH_ACCESSIBILITY_STATUS = "com.kafkasl.phonewhisper.REFRESH_ACCESSIBILITY_STATUS"
         private const val DOUBLE_TAP_MS = 280L
         private const val RECORD_STOP_TIMEOUT_MS = 1_000L
         @Volatile var micArmed = false
+            private set
+        @Volatile var isRunning = false
             private set
     }
 
@@ -367,6 +374,9 @@ class OverlayService : Service() {
     private var bubblePointerTargetY = Float.NaN
     private var livePanelAdded = false
     private var livePreviewVisible = false
+    private var pillAttached = false
+    private var overlaySuppressed = false
+    private var suppressionController: OverlaySuppressionController? = null
     private var lastNightMode = Configuration.UI_MODE_NIGHT_UNDEFINED
     private val localLoading = java.util.concurrent.atomic.AtomicBoolean(false)
     private val localEngineLifecycle = LocalEngineLifecycle()
@@ -381,7 +391,13 @@ class OverlayService : Service() {
         lastNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         micArmed = false
         createChannel()
+        val controller = OverlaySuppressionController(this) { shouldDetach, _ ->
+            applyOverlaySuppression(shouldDetach)
+        }
+        suppressionController = controller
+        overlaySuppressed = controller.currentDecision().shouldDetachWindow
         if (!startForegroundSpecialUse()) return
+        isRunning = true
         showButton()
         purpose = draftStore.purpose
         recoveredDraft = draftStore.load()
@@ -402,6 +418,9 @@ class OverlayService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (isRunning && (intent?.action == ACTION_REFRESH_ACCESSIBILITY_STATUS || intent?.action == null)) {
+            updateNotif()
+        }
         if (intent?.action == ACTION_CAPTURE_RESULT) finishPendingImage()
         if (intent?.action == ACTION_THEME_CHANGED) refreshOverlayTheme()
         if (intent?.action == ACTION_EXPORT_CLOSED && state == State.PAUSED &&
@@ -421,6 +440,16 @@ class OverlayService : Service() {
             // Si le modèle local n'était pas dispo au démarrage (pas encore téléchargé),
             // on retente de le charger (un seul chargement à la fois, cf. ensureLocalLoaded).
             ensureLocalLoaded()
+        }
+        if (intent?.action == ACTION_TOGGLE_MANUAL_HIDE) {
+            val suppressionPrefs = OverlaySuppressionPrefs(this)
+            suppressionPrefs.manualHidden = !suppressionPrefs.manualHidden
+            refreshSuppressionAndNotify()
+            OverlayQuickTileService.requestRefresh(this)
+        }
+        if (intent?.action == ACTION_REFRESH_SUPPRESSION) {
+            refreshSuppressionAndNotify()
+            OverlayQuickTileService.requestRefresh(this)
         }
         if (intent?.action == ACTION_OPEN_NOTES) {
             if (exportPanel != null) {
@@ -459,8 +488,20 @@ class OverlayService : Service() {
                     loadedModelName = selectedModel
                 }
                 if (!published) residentAsrEngine.close()
+                if (published && prefs.formattingEngine == "local" && LfmFormatEngine.isModelInstalled(this)) {
+                    LfmFormatEngine.warm(this)
+                }
             }
             finally { localLoading.set(false) }
+        }
+    }
+
+    private fun accessibilityRepairIntent(): Intent {
+        val settingsIntent = Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        return if (settingsIntent.resolveActivity(packageManager) != null) {
+            settingsIntent
+        } else {
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
     }
 
@@ -471,23 +512,155 @@ class OverlayService : Service() {
         nm.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(): Notification =
-        Notification.Builder(this, CHANNEL_ID)
+    private fun executeInsertion(text: String, preserveClipboard: Boolean): InjectionResult {
+        val result = runCatching {
+            InsertionDiagnostics.insert(this, text, preserveClipboard)
+        }.getOrElse {
+            Log.w(TAG, "event=injection outcome=failure type=${it.javaClass.simpleName}")
+            InjectionResult.Failed
+        }
+        if (InjectionGateway.current() == null) {
+            updateNotif()
+        }
+        return result
+    }
+
+    private fun buildNotification(): Notification {
+        val manualHidden = OverlaySuppressionPrefs(this).manualHidden
+        val toggleIntent = Intent(this, OverlayService::class.java).apply {
+            action = ACTION_TOGGLE_MANUAL_HIDE
+        }
+        val togglePendingIntent = PendingIntent.getForegroundService(
+            this,
+            0,
+            toggleIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val actionIcon = if (manualHidden) R.drawable.ic_panel_restore else R.drawable.ic_panel_hide
+        val actionTitle = if (manualHidden) "Afficher la pastille" else "Masquer la pastille"
+        val toggleAction = Notification.Action.Builder(
+            Icon.createWithResource(this, actionIcon),
+            actionTitle,
+            togglePendingIntent,
+        ).build()
+
+        val healthAlert = AccessibilityHealthPolicy.evaluate(
+            AccessibilitySetup.status(this),
+            AccessibilityHealthStore(this).wasEverConnected
+        )
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("DictAI actif")
-            .setContentText(
-                when (state) {
-                    State.MIC_UNARMED -> "Ouvre l'app pour activer le micro"
-                    State.RECORDING -> "Enregistrement..."
-                    State.PAUSING -> "Mise en pause…"
-                    State.PAUSED -> "Dictée en pause — appuyez pour reprendre"
-                    State.TRANSCRIBING -> "Transcription..."
-                    State.CANCELLING -> "Annulation de la dictée…"
-                    else -> "Appuie sur le bouton pour dicter"
-                }
-            )
             .setSmallIcon(R.drawable.ic_mic)
+            .addAction(toggleAction)
             .setOngoing(true)
-            .build()
+
+        when (healthAlert) {
+            AccessibilityHealthAlert.RECONNECT_REQUIRED,
+            AccessibilityHealthAlert.REVOKED_AFTER_USE -> {
+                builder.setContentText(
+                    if (healthAlert == AccessibilityHealthAlert.RECONNECT_REQUIRED)
+                        "Insertion déconnectée par Android — touchez pour rétablir"
+                    else
+                        "Insertion désactivée — touchez pour réactiver"
+                )
+                val intent = accessibilityRepairIntent()
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 1, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+            AccessibilityHealthAlert.NONE -> {
+                val contentText = if (overlaySuppressed || manualHidden) {
+                    "Pastille masquée · appuyez pour réafficher"
+                } else {
+                    when (state) {
+                        State.MIC_UNARMED -> "Ouvre l'app pour activer le micro"
+                        State.RECORDING -> "Enregistrement..."
+                        State.PAUSING -> "Mise en pause…"
+                        State.PAUSED -> "Dictée en pause — appuyez pour reprendre"
+                        State.TRANSCRIBING -> "Transcription..."
+                        State.CANCELLING -> "Annulation de la dictée…"
+                        else -> "Appuie sur le bouton pour dicter"
+                    }
+                }
+                builder.setContentText(contentText)
+                val intent = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                val pending = android.app.PendingIntent.getActivity(
+                    this, 0, intent,
+                    android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
+                )
+                builder.setContentIntent(pending)
+            }
+        }
+        return builder.build()
+    }
+
+    private fun refreshSuppressionAndNotify() {
+        val decision = suppressionController?.evaluateNow()
+        if (decision != null) {
+            applyOverlaySuppression(decision.shouldDetachWindow)
+        }
+        updateNotif()
+    }
+
+    private fun applyOverlaySuppression(shouldDetach: Boolean) {
+        if (localEngineLifecycle.isDestroyed()) return
+        val changed = overlaySuppressed != shouldDetach
+        overlaySuppressed = shouldDetach
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        if (shouldDetach) {
+            main.removeCallbacks(collapse)
+            container?.animate()?.cancel()
+            dismissFloatingMenu()
+            hideScreenshotBatchBar()
+            if (livePanelAdded) {
+                cancelPanelTransition()
+                releaseTranscriptFocus()
+                livePanel?.let { panel -> runCatching { wm.removeViewImmediate(panel) } }
+                livePanelAdded = false
+            }
+            if (pillAttached) {
+                container?.let { view -> runCatching { wm.removeViewImmediate(view) } }
+                pillAttached = false
+            }
+        } else {
+            if (!pillAttached && container != null && params != null && android.provider.Settings.canDrawOverlays(this)) {
+                val attached = runCatching {
+                    wm.addView(container, params)
+                    true
+                }.getOrDefault(false)
+                pillAttached = attached
+                if (attached) {
+                    container?.alpha = 1f
+                    container?.post { wave?.settle() }
+                    scheduleCollapse()
+                }
+            }
+            if (pillAttached && livePreviewVisible && !panelHidden && !captureWindowsHidden && !exportBridgeHidden) {
+                val panel = livePanel
+                val panelParams = liveParams
+                if (panel != null && panelParams != null && !livePanelAdded) {
+                    val panelOk = runCatching {
+                        wm.addView(panel, panelParams)
+                        true
+                    }.getOrDefault(false)
+                    livePanelAdded = panelOk
+                    if (panelOk) {
+                        panel.visibility = View.VISIBLE
+                        currentAnchor?.let(::positionLivePanel)
+                    }
+                } else if (livePanelAdded && panel != null) {
+                    panel.visibility = View.VISIBLE
+                    currentAnchor?.let(::positionLivePanel)
+                }
+            }
+            if (pillAttached && captureWindowsHidden && screenshotBatchId != null) {
+                imageStore.pending()?.takeIf { it.id == screenshotBatchId }?.let(::showScreenshotBatchBar)
+            }
+        }
+        if (changed) updateNotif()
+    }
 
     private fun startForegroundSpecialUse(): Boolean {
         return try {
@@ -529,11 +702,16 @@ class OverlayService : Service() {
     private fun startRec() {
         dismissFloatingMenu()
         val requestedAt = SystemClock.elapsedRealtime()
-        val cloudRequested = prefs.formattingEngine == "cloud" && prefs.cloudCleanupEnabled
+        val engineChoice = prefs.formattingEngine
+        val selectedFormat = PostProcessingFormats(this).selected()
+        val cloudRequested = engineChoice == "cloud" && prefs.cloudCleanupEnabled
         val targetSensitive = cloudRequested && runCatching {
             InjectionGateway.current()?.isActiveTargetSensitive() ?: true
         }.getOrDefault(true)
         val cloudPolicy = CloudSensitiveTargetPolicy.snapshot(cloudRequested, targetSensitive)
+        if (engineChoice == "local" && LfmFormatEngine.isModelInstalled(this)) {
+            LfmFormatEngine.warm(this)
+        }
         val selectedModel = TranscriptionEngine.selectedModelName(this)
         when (RecordingStartGate.decide(
             localLoading = localLoading.get(),
@@ -565,6 +743,8 @@ class OverlayService : Service() {
             cloudModel = prefs.cloudModel(),
             numberStyle = prefs.numberStyle,
             lightTextCleanup = prefs.lightTextCleanup,
+            formattingEngine = engineChoice,
+            selectedFormat = selectedFormat,
         )
         val bufSize = AudioRecord.getMinBufferSize(
             SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -936,7 +1116,7 @@ class OverlayService : Service() {
     )
 
     /** Per-recording snapshot: changing settings while dictating cannot change that result. */
-    private data class RecordingOptions(
+    private data class RecordingOptions @JvmOverloads constructor(
         val language: DictationLanguage,
         val asrMode: DictationAsrMode,
         val cloudCleanupEnabled: Boolean,
@@ -944,6 +1124,8 @@ class OverlayService : Service() {
         val cloudModel: CuratedCloudModel,
         val numberStyle: NumberStyle = NumberStyle.DIGITS,
         val lightTextCleanup: Boolean = true,
+        val formattingEngine: String = "off",
+        val selectedFormat: PostProcessingFormat = PostProcessingFormats.builtins.first(),
     )
 
     private fun processStoppedRecording(capture: RecordingCapture) {
@@ -987,17 +1169,40 @@ class OverlayService : Service() {
             }
             return
         }
-        val cloudText = if (!localText.isNullOrBlank() && capture.options.cloudCleanupEnabled &&
-            !editableTranscript.hasUserEdits()) {
+        val localRequested = capture.options.formattingEngine == "local"
+        val lfmModelInstalled = localRequested && LfmFormatEngine.isModelInstalled(this)
+        val lfmText = if (!localText.isNullOrBlank() && localRequested && !editableTranscript.hasUserEdits()) {
+            if (!lfmModelInstalled) {
+                toast("Modèle local LFM3 non installé · texte conservé.")
+                null
+            } else {
+                main.post {
+                    if (isCurrentRun(run) && !run.cancellation.isCancelled) {
+                        run.formatStage = "Traitement local (${capture.options.selectedFormat.name})…"
+                        currentAnchor?.let(::positionLivePanel)
+                    }
+                }
+                LfmFormatEngine.format(
+                    context = this,
+                    transcript = localText,
+                    format = capture.options.selectedFormat,
+                    language = capture.options.language,
+                    protectedTerms = protectedVocabularyTerms(localText),
+                    cancellation = run.cancellation,
+                )
+            }
+        } else null
+        val cloudText = if (!localText.isNullOrBlank() && capture.options.formattingEngine == "cloud" &&
+            capture.options.cloudCleanupEnabled && !editableTranscript.hasUserEdits()) {
             SecureCredentialStore(this).load()?.let { credential ->
                 main.post {
                     if (isCurrentRun(run) && !run.cancellation.isCancelled) {
-                        run.formatStage = "Correction cloud en cours…"
+                        run.formatStage = "Correction cloud (${capture.options.selectedFormat.name})…"
                         currentAnchor?.let(::positionLivePanel)
                     }
                 }
                 CloudCleanup().clean(localText, capture.options.language, capture.options.cloudModel,
-                    credential, run.cancellation)?.takeIf { corrected ->
+                    credential, run.cancellation, capture.options.selectedFormat)?.takeIf { corrected ->
                     protectedVocabularyTerms(localText).all { term ->
                         Regex(Regex.escape(term)).findAll(corrected).count() >= Regex(Regex.escape(term)).findAll(localText).count()
                     }
@@ -1005,9 +1210,16 @@ class OverlayService : Service() {
             }
         } else null
         if (run.cancellation.isCancelled) return
+        val formattedText = lfmText ?: cloudText
         val outcome = when {
-            cloudText != null -> "Correction cloud appliquée"
             editableTranscript.hasUserEdits() -> "Retouches conservées"
+            localRequested -> when {
+                localText.isNullOrBlank() -> "Sans correction IA"
+                !lfmModelInstalled -> "Modèle local absent · texte conservé"
+                lfmText != null -> "Traitement local appliqué"
+                else -> "Traitement local indisponible · texte conservé"
+            }
+            cloudText != null -> "Correction cloud appliquée"
             capture.options.cloudCleanupEnabled -> "Correction indisponible · texte conservé"
             else -> "Sans correction IA"
         }
@@ -1017,14 +1229,25 @@ class OverlayService : Service() {
                 currentAnchor?.let(::positionLivePanel)
             }
         }
-        if (capture.options.cloudCleanupEnabled && !editableTranscript.hasUserEdits() &&
-            cloudText == null && !localText.isNullOrBlank()) toast("Correction indisponible : texte conservé.")
+        if (!editableTranscript.hasUserEdits() && !localText.isNullOrBlank()) {
+            if (localRequested && lfmModelInstalled && lfmText == null) {
+                toast("Traitement local indisponible : texte conservé.")
+            } else if (capture.options.cloudCleanupEnabled && cloudText == null) {
+                toast("Correction indisponible : texte conservé.")
+            }
+        }
         val postprocessMs = SystemClock.elapsedRealtime() - formatStarted
-        Log.i(TAG, "event=postprocess engine=cloud_or_off outcome=${if (cloudText != null) "corrected" else "original"} elapsed_ms=$postprocessMs")
-        var finalText = cloudText?.let {
-            NumberFormatting.apply(it, capture.options.language, capture.options.numberStyle, protectedVocabularyTerms(it))
+        Log.i(TAG, "event=postprocess engine=${capture.options.formattingEngine} format=${capture.options.selectedFormat.id} outcome=${if (formattedText != null) "formatted" else "original"} elapsed_ms=$postprocessMs")
+        val proseFormat = capture.options.selectedFormat.id in setOf("cleanup", "corrected")
+        var finalText = formattedText?.let {
+            if (proseFormat) {
+                NumberFormatting.apply(it, capture.options.language, capture.options.numberStyle, protectedVocabularyTerms(it))
+            } else {
+                it
+            }
         } ?: localText
-        if (!finalText.isNullOrBlank() && !editableTranscript.hasUserEdits() && NoteImageMarkers.markers(finalText).isEmpty()) {
+        if (!finalText.isNullOrBlank() && !editableTranscript.hasUserEdits() && NoteImageMarkers.markers(finalText).isEmpty() &&
+            (formattedText == null || proseFormat)) {
             finalText = FinalPunctuation.apply(finalText, "cleanup")
         }
         if (!finalText.isNullOrBlank() && prefs.trailingSpace) finalText += " "
@@ -1057,28 +1280,27 @@ class OverlayService : Service() {
                     } else if (!outText.isNullOrBlank()) {
                         activeNoteId?.let { notes.save(it, outText) }
                         Log.i(TAG, "event=dictation_publish stop_to_text_ms=${if (run.stoppedAtMs > 0) SystemClock.elapsedRealtime() - run.stoppedAtMs else -1}")
-                        val result = runCatching {
-                            InsertionDiagnostics.insert(this, outText, preserveImageClipboard)
-                        }.getOrElse {
-                            Log.w(TAG, "event=injection outcome=failure type=${it.javaClass.simpleName}")
-                            InjectionResult.Failed
-                        }
+                        val result = executeInsertion(outText, preserveImageClipboard)
                         if (result != InjectionResult.Failed) preserveImageClipboard = false
                         runCatching {
                             val diagnostic = PostprocessingDiagnostic.report(
                                 version = BuildConfig.VERSION_NAME,
                                 timestampMs = System.currentTimeMillis(),
-                                formatId = "cleanup",
+                                formatId = capture.options.selectedFormat.id,
                                 requested = when {
+                                    localRequested -> PostprocessingDiagnostic.Requested.LOCAL
                                     capture.options.cloudCleanupEnabled || capture.options.cloudSuppressedForSensitiveTarget -> PostprocessingDiagnostic.Requested.CLOUD
                                     else -> PostprocessingDiagnostic.Requested.OFF
                                 },
                                 applied = when {
+                                    lfmText != null -> PostprocessingDiagnostic.Applied.LOCAL_LLM
                                     cloudText != null -> PostprocessingDiagnostic.Applied.CLOUD
                                     else -> PostprocessingDiagnostic.Applied.ORIGINAL
                                 },
                                 local = null,
-                                runtime = "not-loaded",
+                                runtime = if (localRequested) {
+                                    if (lfmModelInstalled) "arm64-baseline" else "model-missing"
+                                } else "not-loaded",
                                 postprocessMs = postprocessMs,
                                 stopToPublicationMs = run.stoppedAtMs.takeIf { it > 0 }?.let { SystemClock.elapsedRealtime() - it },
                                 finalText = outText,
@@ -1087,7 +1309,7 @@ class OverlayService : Service() {
                                 lightTextCleanup = lightCleanupApplied,
                             )
                             prefs.recordPostprocessingDiagnostic(diagnostic,
-                                formatRequested = false)
+                                formatRequested = capture.options.formattingEngine != "off")
                         }.onFailure {
                             Log.w(TAG, "event=postprocess_diagnostic outcome=unavailable type=${it.javaClass.simpleName}")
                         }
@@ -1289,7 +1511,12 @@ class OverlayService : Service() {
                 setLivePreviewVisible(false)
                 scheduleCollapse()
             }
-            else { main.removeCallbacks(collapse); container?.animate()?.alpha(1f)?.setDuration(120)?.start() }
+            else {
+                main.removeCallbacks(collapse)
+                if (!overlaySuppressed && pillAttached) {
+                    container?.animate()?.alpha(1f)?.setDuration(120)?.start()
+                }
+            }
         }
         if (Looper.myLooper() == main.looper) render.run() else main.post(render)
     }
@@ -1631,6 +1858,7 @@ class OverlayService : Service() {
             releaseTranscriptFocus()
             return
         }
+        if (overlaySuppressed || !pillAttached) return
 
         val panelParams = liveParams ?: return
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -1653,7 +1881,9 @@ class OverlayService : Service() {
         keyboardInset = 0
         lastPanelScreen = null
         liveText?.endEditing()
-        (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(panel.windowToken, 0)
+        panel.windowToken?.let { token ->
+            (getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager).hideSoftInputFromWindow(token, 0)
+        }
         liveParams?.let { it.flags = it.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE }
         if (livePanelAdded) runCatching {
             (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(panel, liveParams)
@@ -1792,6 +2022,7 @@ class OverlayService : Service() {
     private fun pillRectForPanel(fullScreen: Rect, screen: Rect): Rect {
         val lp = params ?: return Rect(0, 0, 0, 0)
         val pill = Rect(lp.x, lp.y, lp.width, lp.height)
+        if (overlaySuppressed || !pillAttached) return pill
         val keyboardVisible = screen.bottom < fullScreen.bottom
         val needsLift = pill.bottom > screen.bottom && keyboardVisible
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -1989,7 +2220,7 @@ class OverlayService : Service() {
     private fun positionLivePanel(anchor: Anchor) {
         val panel = livePanel ?: return
         val panelParams = liveParams ?: return
-        if (!livePanelAdded) return
+        if (!livePanelAdded || overlaySuppressed || !pillAttached) return
         val dp = resources.displayMetrics.density
         val fullScreen = screenRect()
         val screen = screenAboveKeyboard(fullScreen)
@@ -2126,7 +2357,7 @@ class OverlayService : Service() {
             },
             dp,
         )
-        try { (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(panel, panelParams) } catch (_: Exception) {}
+        if (livePanelAdded) try { (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(panel, panelParams) } catch (_: Exception) {}
     }
 
     private fun animatePanelBounds(
@@ -2168,7 +2399,7 @@ class OverlayService : Service() {
                 if (panelTransitionAnimator !== animator) return
                 panelTransitionAnimator = null
                 panelTransitionTarget = null
-                applyPanelBounds(panel, panelParams, to, edge, pointerLength, dp)
+                if (livePanelAdded) applyPanelBounds(panel, panelParams, to, edge, pointerLength, dp)
                 panel.alpha = 1f
             }
 
@@ -2207,6 +2438,7 @@ class OverlayService : Service() {
         (start + (end - start) * fraction).toInt()
 
     private fun updatePillLayout(anchorForPanel: Anchor? = currentAnchor) {
+        if (overlaySuppressed || !pillAttached) return
         val lp = params ?: return
         val view = container ?: return
         try { (getSystemService(WINDOW_SERVICE) as WindowManager).updateViewLayout(view, lp) } catch (_: Exception) {}
@@ -2234,13 +2466,21 @@ class OverlayService : Service() {
 
     // ---- Bouton : drag + long-press + position memorisee + repli bord ----
 
-    private val collapse = Runnable { container?.animate()?.alpha(0.4f)?.setDuration(200)?.start() }
+    private val collapse = Runnable {
+        if (!overlaySuppressed && pillAttached) container?.animate()?.alpha(0.4f)?.setDuration(200)?.start()
+    }
     private fun scheduleCollapse() {
         main.removeCallbacks(collapse)
         // Dim auto seulement au repos : jamais pendant enregistrement / transcription.
-        if (state == State.IDLE || state == State.MIC_UNARMED) main.postDelayed(collapse, 3000)
+        if (!overlaySuppressed && pillAttached && (state == State.IDLE || state == State.MIC_UNARMED)) {
+            main.postDelayed(collapse, 3000)
+        }
     }
-    private fun wake() { container?.animate()?.alpha(1f)?.setDuration(120)?.start(); scheduleCollapse() }
+    private fun wake() {
+        if (overlaySuppressed || !pillAttached) return
+        container?.animate()?.alpha(1f)?.setDuration(120)?.start()
+        scheduleCollapse()
+    }
 
     private fun showButton() {
         if (container != null) return
@@ -2352,10 +2592,12 @@ class OverlayService : Service() {
             }
             onProtectedImageClipboard = { toast("Pour déplacer une image, faites un appui long puis glissez-la au curseur.") }
             acquireWindow = {
-                liveParams?.let { layout ->
-                    if (layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0) {
-                        layout.flags = layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
-                        runCatching { wm.updateViewLayout(this@OverlayService.livePanel, layout) }
+                if (!overlaySuppressed && livePanelAdded) {
+                    liveParams?.let { layout ->
+                        if (layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE != 0) {
+                            layout.flags = layout.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
+                            runCatching { wm.updateViewLayout(this@OverlayService.livePanel, layout) }
+                        }
                     }
                 }
             }
@@ -2963,11 +3205,14 @@ class OverlayService : Service() {
                 gestureMode.cancel()
             }
         })
-        try {
-            wm.addView(pillView, lp)
-        } catch (e: Exception) {
-            Log.e(TAG, "addView echec: ${e.javaClass.simpleName}")
-            return
+        if (!overlaySuppressed) {
+            try {
+                wm.addView(pillView, lp)
+                pillAttached = true
+            } catch (e: Exception) {
+                Log.e(TAG, "addView echec: ${e.javaClass.simpleName}")
+                return
+            }
         }
         container = pillView; pill = pillView; wave = waveView; loader = loaderView
         liveText = liveView
@@ -2981,15 +3226,19 @@ class OverlayService : Service() {
         currentAnchor = initialAnchor
         customPanelPlacement = panelPrefs.load() != null
         // Prepare the hidden editor window before the first microphone tap.
-        try {
-            wm.addView(livePanel, panelParams)
-            livePanelAdded = true
-            positionLivePanel(initialAnchor)
-        } catch (e: Exception) {
-            Log.w(TAG, "event=panel_prepare outcome=deferred type=${e.javaClass.simpleName}")
+        if (!overlaySuppressed) {
+            try {
+                wm.addView(livePanel, panelParams)
+                livePanelAdded = true
+                positionLivePanel(initialAnchor)
+            } catch (e: Exception) {
+                Log.w(TAG, "event=panel_prepare outcome=deferred type=${e.javaClass.simpleName}")
+            }
         }
-        pillView.post { waveView.settle() } // dessine l'onde calme au repos
-        scheduleCollapse()
+        if (pillAttached) {
+            pillView.post { waveView.settle() } // dessine l'onde calme au repos
+            scheduleCollapse()
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -3168,7 +3417,7 @@ class OverlayService : Service() {
     }
 
     private fun showScreenshotBatchBar(pending: PendingNoteCapture) {
-        if (localEngineLifecycle.isDestroyed() || pending.id != screenshotBatchId) return
+        if (localEngineLifecycle.isDestroyed() || overlaySuppressed || pending.id != screenshotBatchId) return
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
         val bar = screenshotBatchBar ?: ScreenshotBatchBar(this).also { screenshotBatchBar = it }
         bar.bind(pending)
@@ -3207,7 +3456,7 @@ class OverlayService : Service() {
     private fun hideScreenshotBatchBar() {
         val bar = screenshotBatchBar ?: return
         if (!screenshotBatchBarAdded) return
-        runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(bar) }
+        runCatching { (getSystemService(WINDOW_SERVICE) as WindowManager).removeViewImmediate(bar) }
         screenshotBatchBarAdded = false
     }
 
@@ -3854,7 +4103,17 @@ class OverlayService : Service() {
         container?.visibility = if (bridgeWasContainerVisible) View.VISIBLE else View.GONE
         livePreviewVisible = bridgeWasLiveVisible
         livePanel?.visibility = if (bridgeWasLiveVisible) View.VISIBLE else View.GONE
-        if (bridgeWasLiveVisible) currentAnchor?.let(::positionLivePanel)
+        if (!localEngineLifecycle.isDestroyed() && bridgeWasLiveVisible && !overlaySuppressed && pillAttached) {
+            val panel = livePanel
+            val panelParams = liveParams
+            if (panel != null && panelParams != null && !livePanelAdded) {
+                runCatching {
+                    (getSystemService(WINDOW_SERVICE) as WindowManager).addView(panel, panelParams)
+                    livePanelAdded = true
+                }
+            }
+            currentAnchor?.let(::positionLivePanel)
+        }
     }
 
     private fun closeNoteExport() {
@@ -4058,9 +4317,7 @@ class OverlayService : Service() {
         // Let focus return to the underlying app before resolving its text field.
         main.post {
             if (localEngineLifecycle.isDestroyed() || purpose != DictationPurpose.MESSAGE || state != State.TRANSCRIBING) return@post
-            val result = runCatching {
-                InsertionDiagnostics.insert(this, text, preserveImageClipboard)
-            }.getOrDefault(InjectionResult.Failed)
+            val result = executeInsertion(text, preserveImageClipboard)
             injectionFeedbackMessage(result)?.let(::toast)
             if (result != InjectionResult.Failed) {
                 preserveImageClipboard = false
@@ -4121,9 +4378,7 @@ class OverlayService : Service() {
                         activeRun != null || state != State.TRANSCRIBING) { noteInsertionGate.invalidate(); return@post }
                     val text = noteInsertionGate.consume(request, activeNoteId, rawTranscriptText())
                     if (text != null) {
-                        val result = runCatching {
-                            InsertionDiagnostics.insert(this, text, preserveImageClipboard)
-                        }.getOrDefault(InjectionResult.Failed)
+                        val result = executeInsertion(text, preserveImageClipboard)
                         if (result != InjectionResult.Failed) preserveImageClipboard = false
                         toast(injectionFeedbackMessage(result) ?: "Texte inséré. Votre note est conservée.")
                     }
@@ -4156,6 +4411,7 @@ class OverlayService : Service() {
 
     private fun showFloatingMenu(title: String, entries: List<MenuEntry>, above: Boolean = false, goBack: (() -> Unit)? = null) {
         dismissFloatingMenu()
+        if (overlaySuppressed || !pillAttached) return
         releaseTranscriptFocus()
         val dp = resources.displayMetrics.density
         val screen = screenRect()
@@ -4291,15 +4547,52 @@ class OverlayService : Service() {
             NotesView.Unfiled -> "Sans dossier"
             is NotesView.Folder -> notes.getFolder(actualView.id)?.name ?: "Mes notes"
         }
-        if (actualView == NotesView.Root) entries += MenuEntry("Historique des dictées", {
-            dismissFloatingMenu()
-            startActivity(Intent(this, DictationHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        })
+        if (actualView == NotesView.Root) {
+            entries += MenuEntry("Historique des dictées", {
+                dismissFloatingMenu()
+                startActivity(Intent(this, DictationHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            })
+            if (prefs.formattingEngine != "off") {
+                val activeFormat = PostProcessingFormats(this).selected()
+                entries += MenuEntry(
+                    "Mode : ${activeFormat.name}",
+                    { showFormatPickerMenu() },
+                    subtitle = "Changer le mode de mise en forme",
+                )
+            }
+        }
         showFloatingMenu(title, entries, goBack = if (actualView == NotesView.Root) null else {
             { showNotesOverlay(NotesView.Root) }
         })
         notesMenuVisible = floatingMenu != null
         maybePromptFolderChoice()
+    }
+
+    private fun showFormatPickerMenu() {
+        val formats = PostProcessingFormats(this)
+        val selectedId = formats.selected().id
+        val entries = formats.all().map { format ->
+            val prefix = if (format.id == selectedId) "✓ " else ""
+            MenuEntry(
+                label = "$prefix${format.name}",
+                subtitle = formatMenuSubtitle(format),
+                click = {
+                    formats.select(format)
+                    PreferenceSyncCoordinator.get(this).requestSync()
+                    toast("Mode : ${format.name}")
+                    dismissFloatingMenu()
+                },
+            )
+        } + MenuEntry("← Retour", { showNotesOverlay(NotesView.Root) })
+        showFloatingMenu("Mode de mise en forme", entries, goBack = { showNotesOverlay(NotesView.Root) })
+    }
+
+    private fun formatMenuSubtitle(format: PostProcessingFormat): String? = when (format.id) {
+        "cleanup" -> "Ponctuation et orthographe, sans restructurer"
+        "corrected" -> "Correction complète et paragraphes"
+        "list" -> "Organisation en liste à puces"
+        "email" -> "Structure d’e-mail complète"
+        else -> format.instructions.take(64).takeIf { it.isNotBlank() }
     }
 
     private fun appendNoteEntries(entries: MutableList<MenuEntry>, values: List<TranscriptNote>, returnView: NotesView) {
@@ -4511,6 +4804,9 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        isRunning = false
+        suppressionController?.stop()
+        suppressionController = null
         PreferenceSyncCoordinator.get(this).unobserveData(synchronizedData)
         invalidateNoteInsertion()
         resetVocabularyLearning()
@@ -4567,9 +4863,15 @@ class OverlayService : Service() {
         try { hideScreenshotBatchBar() } catch (_: Exception) {}
         try { wave?.stop() } catch (_: Exception) {}
         try { loader?.stop() } catch (_: Exception) {}
-        try { if (livePanelAdded) livePanel?.let { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } } catch (_: Exception) {}
-        try { container?.let { (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(it) } } catch (_: Exception) {}
-        livePanelAdded = false
+        val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        if (livePanelAdded) {
+            runCatching { livePanel?.let { wm.removeViewImmediate(it) } }
+            livePanelAdded = false
+        }
+        if (pillAttached) {
+            runCatching { container?.let { wm.removeViewImmediate(it) } }
+            pillAttached = false
+        }
         tailFollower?.reset(); tailFollower = null
         container = null; pill = null; wave = null; loader = null; pauseIndicator = null; gestureHint = null; stateIndicator = null; liveText = null; liveScroll = null; panelExpandButton = null; panelTitle = null; panelMoveHandle = null; panelResizeHandles.clear(); imageStripScroll = null; livePanelBody = null; bubblePointer = null; livePanel = null; liveParams = null; panelEdge = null; panelBodyRect = null; panelGestureStartRect = null; panelGestureStartScreen = null; panelGestureLastX = 0f; panelGestureLastY = 0f; panelGestureHandle = null; reducedPanelRect = null; reducedPanelRectScreen = null; pillPositionBeforeKeyboard = null
         super.onDestroy()

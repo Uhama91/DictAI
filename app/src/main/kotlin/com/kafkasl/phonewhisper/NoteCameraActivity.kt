@@ -47,6 +47,8 @@ class NoteCameraActivity : Activity(), TextureView.SurfaceTextureListener {
     companion object {
         @Volatile private var current: NoteCameraActivity? = null
         private const val REQUEST_SCANNER = 42
+        private val activeCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val isActive: Boolean get() = activeCount.get() > 0
         internal fun handles(id: String) = current?.let { it.captureId == id && !it.closing } == true
     }
 
@@ -115,6 +117,12 @@ class NoteCameraActivity : Activity(), TextureView.SurfaceTextureListener {
             }
         }
         super.attachBaseContext(newBase.createConfigurationContext(config))
+    }
+
+    override fun onStart() {
+        super.onStart()
+        activeCount.incrementAndGet()
+        OverlaySuppressionBridge.notifyPrefsChanged()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -387,6 +395,8 @@ class NoteCameraActivity : Activity(), TextureView.SurfaceTextureListener {
 
     override fun onStop() {
         super.onStop()
+        activeCount.updateAndGet { if (it > 0) it - 1 else 0 }
+        OverlaySuppressionBridge.notifyPrefsChanged()
         // The scanner temporarily owns the foreground Activity. Keep this Activity as the owner
         // of its pending session until the scanner result arrives.
         if (scannerInFlight) return

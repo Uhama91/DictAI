@@ -38,6 +38,14 @@ class LocalTranscriber private constructor(private var recognizer: OfflineRecogn
     companion object {
         private const val TAG = "LocalTranscriber"
 
+        /**
+         * Thread count for on-device sherpa-onnx recognizers: scales with the device
+         * but stays bounded to avoid thermal throttling and battery drain.
+         */
+        internal fun recommendedThreads(
+            availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+        ): Int = availableProcessors.coerceIn(2, 4)
+
         /** Find available model dirs under the app's files/models/ dir */
         fun availableModels(ctx: Context): List<String> {
             val modelsDir = File(ctx.filesDir, "models")
@@ -81,7 +89,7 @@ class LocalTranscriber private constructor(private var recognizer: OfflineRecogn
                             cachedDecoder = layout.cachedDecoder!!.absolutePath,
                         ),
                         tokens = layout.tokens.absolutePath,
-                        numThreads = 2,
+                        numThreads = LocalTranscriber.recommendedThreads(),
                     )
                 )
                 RuntimeModelType.WHISPER -> OfflineRecognizerConfig(
@@ -91,7 +99,7 @@ class LocalTranscriber private constructor(private var recognizer: OfflineRecogn
                             decoder = layout.decoder!!.absolutePath,
                         ),
                         tokens = layout.tokens.absolutePath,
-                        numThreads = 2,
+                        numThreads = LocalTranscriber.recommendedThreads(),
                         modelType = "whisper",
                     )
                 )
@@ -103,7 +111,7 @@ class LocalTranscriber private constructor(private var recognizer: OfflineRecogn
                             joiner = layout.joiner!!.absolutePath,
                         ),
                         tokens = layout.tokens.absolutePath,
-                        numThreads = 2,
+                        numThreads = LocalTranscriber.recommendedThreads(),
                         modelType = "nemo_transducer",
                     )
                 )
@@ -111,7 +119,7 @@ class LocalTranscriber private constructor(private var recognizer: OfflineRecogn
                     modelConfig = OfflineModelConfig(
                         nemo = OfflineNemoEncDecCtcModelConfig(model = layout.model!!.absolutePath),
                         tokens = layout.tokens.absolutePath,
-                        numThreads = 2,
+                        numThreads = LocalTranscriber.recommendedThreads(),
                     )
                 )
                 // GGUF is handled by the dedicated native runtime, not sherpa-onnx.

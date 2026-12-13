@@ -33,6 +33,8 @@ class MainActivity : AppCompatActivity() {
     private var updateBannerContainer: LinearLayout? = null
     private var displayedUpdate: AppUpdate? = null
     private var updateStatusSubtitle: TextView? = null
+    private var syncStatusSubtitle: TextView? = null
+    private val syncStatusObserver = { syncStatusSubtitle?.text = SyncDiagnostic.summaryLabel(PreferenceSyncCoordinator.get(this)) }
     private val updatedVersion = { refreshAppUpdates() }
 
     private val palette: ThemePalette
@@ -40,13 +42,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        PreferenceSyncCoordinator.get(this).observeData(synchronizedData)
+        PreferenceSyncCoordinator.get(this).apply { observe(syncStatusObserver); observeData(synchronizedData) }
         appUpdates.observe(updatedVersion)
         refreshAppUpdates()
+        syncStatusObserver()
     }
 
     override fun onStop() {
-        PreferenceSyncCoordinator.get(this).unobserveData(synchronizedData)
+        PreferenceSyncCoordinator.get(this).apply { unobserve(syncStatusObserver); unobserveData(synchronizedData) }
         appUpdates.unobserve(updatedVersion)
         super.onStop()
     }
@@ -54,6 +57,9 @@ class MainActivity : AppCompatActivity() {
     private var audioRowSub: TextView? = null
     private var accRowSub: TextView? = null
     private var overlayRowSub: TextView? = null
+    private var activeModeSub: TextView? = null
+    private var localModelSub: TextView? = null
+    private var formattingSummarySub: TextView? = null
     private var modelContainer: LinearLayout? = null
 
     private val modelRows = mutableMapOf<String, ModelRowViews>()
@@ -113,11 +119,15 @@ class MainActivity : AppCompatActivity() {
         audioRowSub = null
         accRowSub = null
         overlayRowSub = null
+        activeModeSub = null
+        localModelSub = null
+        formattingSummarySub = null
         modelContainer = null
         modelRows.clear()
         updateBannerContainer = null
         displayedUpdate = null
         updateStatusSubtitle = null
+        syncStatusSubtitle = null
 
         val root = when (screen) {
             Screen.HOME -> buildHomePage()
@@ -141,6 +151,7 @@ class MainActivity : AppCompatActivity() {
         if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }
         refresh()
         refreshAppUpdates()
+        syncStatusObserver()
     }
 
     private fun refreshAppUpdates() {
@@ -247,7 +258,9 @@ class MainActivity : AppCompatActivity() {
             }
         })
         root.addView(homeAccessRow("Dictée", dictationSummary(), R.drawable.ic_mic, minHeightDp = 94) { navigateTo(Screen.DICTATION) })
-        root.addView(homeAccessRow("Correction du texte", formattingSummary(), android.R.drawable.ic_menu_edit, minHeightDp = 94) { navigateTo(Screen.FORMATTING) })
+        root.addView(homeAccessRow("Correction du texte", formattingSummary(), android.R.drawable.ic_menu_edit, minHeightDp = 94) { navigateTo(Screen.FORMATTING) }.also {
+            formattingSummarySub = it.findViewWithTag("subtitle")
+        })
         root.addView(homeAccessRow("Préférences", "", android.R.drawable.ic_menu_preferences, minHeightDp = 94) {
             navigateTo(Screen.PREFERENCES)
         })
@@ -317,7 +330,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(sectionHeader("Mes appareils"))
         root.addView(settingsRow("Compte et synchronisation", "Partager vocabulaire, préférences, dossiers et notes") {
             startActivity(Intent(this, AccountSyncActivity::class.java))
-        })
+        }.also { syncStatusSubtitle = it.findViewWithTag("subtitle") })
         root.addView(sectionHeader("Installation"))
 
         root.addView(settingsRow("Assistant d'installation", "Configurer et vérifier les permissions") {
@@ -355,6 +368,9 @@ class MainActivity : AppCompatActivity() {
         }
         overlayRowSub = overlayRow.findViewWithTag("subtitle")
         root.addView(overlayRow)
+        root.addView(settingsRow("Masquage automatique & apps exclues", "Gérer l'affichage de la pastille (caméra, applications tierces)") {
+            startActivity(Intent(this, OverlayExcludedAppsActivity::class.java))
+        })
 
         root.addView(sectionHeader("Diagnostic"))
         root.addView(settingsRow("Dernière insertion", "Comprendre un échec et retrouver les réglages") {
@@ -468,7 +484,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(settingsRow("Espace après chaque dictée",
             "Ajoute une espace à la fin de la transcription", spaceSwitch))
         root.addView(settingsRow("Mon vocabulaire", "Corrections mémorisées depuis l'overlay ou ajoutées ici") {
-            showVocabularyDialog()
+            startActivity(Intent(this, VocabularyActivity::class.java))
         })
         return root
     }
@@ -478,7 +494,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(navigationHeader("Correction du texte"))
         root.addView(sectionHeader("Correction facultative"))
         root.addView(TextView(this).apply {
-            text = "La transcription reste sur l’appareil. La correction cloud améliore la ponctuation et corrige les fautes évidentes en conservant vos mots et le sens."
+            text = "La transcription reste sur l’appareil. La correction locale (LFM3 1.7B) fonctionne 100 % hors-ligne ; la correction cloud passe par OpenRouter."
             textSize = 15f
             setTextColor(palette.inkMuted)
             setPadding(0, 0, 0, dp(16))
@@ -487,6 +503,16 @@ class MainActivity : AppCompatActivity() {
         val engineRow = settingsRow("Correction IA", engineLabel(preferences))
         engineRow.setOnClickListener { showEngineDialog(engineRow) }
         root.addView(engineRow)
+        val modeRow = settingsRow("Mode actif", PostProcessingFormats(this).selected().name) {
+            startActivity(Intent(this, PostProcessingFormatsActivity::class.java))
+        }
+        activeModeSub = modeRow.findViewWithTag("subtitle")
+        root.addView(modeRow)
+        val localRow = settingsRow("Modèle local (LFM3 1.7B)", localModelStatusLabel()) {
+            startActivity(Intent(this, LocalLlmSettingsActivity::class.java))
+        }
+        localModelSub = localRow.findViewWithTag("subtitle")
+        root.addView(localRow)
         root.addView(settingsRow("Modèle cloud", preferences.cloudModel().label) { showCloudModelDialog() })
         val credentialStore = SecureCredentialStore(this)
         root.addView(settingsRow("Clé OpenRouter",
@@ -585,9 +611,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun engineLabel(preferences: PersistencePrefs): String = when (preferences.formattingEngine) {
+        "local" -> "Local · LFM3 1.7B (hors-ligne)"
         "cloud" -> "Cloud · OpenRouter"
         else -> "Désactivé · vocabulaire et nombres conservés"
     }
+
+    private fun localModelStatusLabel(): String =
+        if (LfmFormatEngine.isModelInstalled(this)) "Installé · prêt hors-ligne" else "Non installé · ~0,98 Go"
 
     private fun dictationSummary(): String {
         val model = ModelDownloader.reconcileSelectedModel(this)
@@ -610,58 +640,12 @@ class MainActivity : AppCompatActivity() {
         refresh()
     }
 
-    private fun showVocabularyDialog() {
-        val originalRaw = Vocabulary.getRaw(this)
-        val field = EditText(this).apply {
-            setText(originalRaw)
-            isSingleLine = false
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            minLines = 5
-            maxLines = 10
-            isVerticalScrollBarEnabled = true
-            overScrollMode = View.OVER_SCROLL_ALWAYS
-            movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
-            setOnTouchListener { v, event ->
-                when (event.action) {
-                    android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_MOVE ->
-                        v.parent?.requestDisallowInterceptTouchEvent(true)
-                    android.view.MotionEvent.ACTION_UP ->
-                        v.parent?.requestDisallowInterceptTouchEvent(false)
-                }
-                false
-            }
-            gravity = Gravity.TOP or Gravity.START
-            hint = "Dydy\ndidi => Dydy"
-            setPadding(dp(16), dp(12), dp(16), dp(12))
-            inkColors()
-        }
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Mon vocabulaire")
-            .setMessage("Une correction par ligne, au format « entendu => voulu ».")
-            .setView(field)
-            .setPositiveButton("Enregistrer", null)
-            .setNegativeButton("Annuler", null)
-            .create()
-        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        dialog.show()
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            val updated = runCatching {
-                SyncVocabulary.reconcileEdit(originalRaw, field.text.toString(), Vocabulary.getRaw(this))
-            }.getOrElse {
-                field.text.toString().lineSequence().map(String::trim).filter(String::isNotEmpty).joinToString("\n")
-            }
-            Vocabulary.setRaw(this, updated)
-            PreferenceSyncCoordinator.get(this).requestSync()
-            toast("Vocabulaire enregistré")
-            dialog.dismiss()
-        }
-    }
-
     private fun showEngineDialog(row: LinearLayout) {
         val preferences = PersistencePrefs(this)
-        val values = listOf("cloud", "off")
+        val values = listOf("local", "cloud", "off")
         val labels = values.map {
             when (it) {
+                "local" -> "Local — LFM3 1.7B (hors-ligne)"
                 "cloud" -> "Cloud — OpenRouter"
                 else -> "Désactivé"
             }
@@ -812,6 +796,9 @@ class MainActivity : AppCompatActivity() {
         audioRowSub?.text = if (audio) "Autorisé" else "À autoriser"
         accRowSub?.text = accessibilityStatus.subtitle
         overlayRowSub?.text = overlayStatusLabel()
+        activeModeSub?.text = PostProcessingFormats(this).selected().name
+        localModelSub?.text = localModelStatusLabel()
+        formattingSummarySub?.text = formattingSummary()
 
         refreshAllCards()
     }
@@ -893,12 +880,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun withAlpha(color: Int, alpha: Int): Int =
         (color and 0x00FFFFFF) or ((alpha.coerceIn(0, 255) and 0xFF) shl 24)
-
-    /** Force du texte argenté sur fond sombre pour les champs des dialogs. */
-    private fun EditText.inkColors() {
-        setTextColor(palette.ink)
-        setHintTextColor(palette.inkMuted)
-    }
 
     /** Teinte un switch en encre verte (coché) / atténué (décoché). */
     private fun MaterialSwitch.greenTint() {

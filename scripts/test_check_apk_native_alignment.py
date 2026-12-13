@@ -56,12 +56,39 @@ class CheckApkNativeAlignmentTest(unittest.TestCase):
             )
 
     def test_rejects_retired_llm_runtimes_and_preserves_the_transcribe_bundle(self) -> None:
-        for library in ("libdictai_llm.so", "libdictai_llm_arm82.so", "liblitertlm_jni.so"):
+        entries = transcribe_bundle_entries()
+        entries.append(("lib/arm64-v8a/liblitertlm_jni.so", elf_with_load_alignment(16 * 1024), zipfile.ZIP_STORED))
+        result = self.run_check(entries)
+        self.assertNotEqual(result.returncode, 0, "liblitertlm_jni.so")
+        self.assertIn("retired LLM runtime", result.stdout)
+
+    def test_accepts_complete_local_llm_bundle_with_16_kib_alignment(self) -> None:
+        entries = transcribe_bundle_entries()
+        entries.extend(
+            [
+                ("lib/arm64-v8a/libdictai_llm.so", elf_with_load_alignment(16 * 1024), zipfile.ZIP_STORED),
+                ("lib/arm64-v8a/libdictai_llm_arm82.so", elf_with_load_alignment(16 * 1024), zipfile.ZIP_STORED),
+            ]
+        )
+        result = self.run_check(entries)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_rejects_incomplete_local_llm_bundle(self) -> None:
+        for library in ("libdictai_llm.so", "libdictai_llm_arm82.so"):
             entries = transcribe_bundle_entries()
             entries.append((f"lib/arm64-v8a/{library}", elf_with_load_alignment(16 * 1024), zipfile.ZIP_STORED))
             result = self.run_check(entries)
             self.assertNotEqual(result.returncode, 0, library)
-            self.assertIn("retired LLM runtime", result.stdout)
+            self.assertIn("incomplete local LLM bundle", result.stdout)
+
+    def test_rejects_local_llm_library_outside_arm64_v8a(self) -> None:
+        entries = [
+            ("lib/x86_64/libdictai_llm.so", elf_with_load_alignment(16 * 1024), zipfile.ZIP_STORED),
+            ("lib/x86_64/libdictai_llm_arm82.so", elf_with_load_alignment(16 * 1024), zipfile.ZIP_STORED),
+        ]
+        result = self.run_check(entries)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lib/arm64-v8a", result.stdout)
 
     def test_rejects_llama_library_even_with_16_kib_alignment(self) -> None:
         result = self.run_check(

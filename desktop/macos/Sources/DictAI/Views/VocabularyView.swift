@@ -17,7 +17,8 @@ struct VocabularyView: View {
             HStack { SmallLabel(text: "\(library.vocabulary.count) préférence\(library.vocabulary.count <= 1 ? "" : "s")"); Spacer(); TextField("Rechercher", text: $query).textFieldStyle(.roundedBorder).frame(width: 200) }
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    ForEach(library.vocabulary.filter { query.isEmpty || $0.value.localizedCaseInsensitiveContains(query) }, id: \.key) { entry in
+                    let filtered = library.vocabulary.filter { query.isEmpty || $0.value.localizedCaseInsensitiveContains(query) }
+                    ForEach(filtered, id: \.key) { entry in
                         HStack(spacing: 14) {
                             Image(systemName: entry.value.contains("=>") ? "arrow.right" : "textformat.abc").frame(width: 30).foregroundStyle(Theme.accent)
                             Text(entry.value.replacingOccurrences(of: "=>", with: "→")).font(.system(size: 14)).textSelection(.enabled)
@@ -26,8 +27,12 @@ struct VocabularyView: View {
                         }.padding(.vertical, 8)
                         Rectangle().fill(Theme.line).frame(height: 1)
                     }
-                    if library.vocabulary.isEmpty { Text("Ajoutez votre premier mot, ou connectez votre compte\npour retrouver le vocabulaire de votre téléphone.").font(.system(size: 13)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).padding(.top, 70) }
-                }
+                    if library.vocabulary.isEmpty {
+                        Text("Ajoutez votre premier mot, ou connectez votre compte\npour retrouver le vocabulaire de votre téléphone.").font(.system(size: 13)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).padding(.top, 70)
+                    } else if filtered.isEmpty {
+                        Text("Aucune entrée ne correspond à « \(query) ».").font(.system(size: 13)).foregroundStyle(Theme.muted).multilineTextAlignment(.center).padding(.top, 70)
+                    }
+                }.padding(.bottom, 28)
             }
             HStack(spacing: 10) { Image(systemName: "sparkle").foregroundStyle(Theme.accent); Text("Une retouche dans le panneau peut devenir une préférence. Vous gardez toujours le choix de la mémoriser.").font(.system(size: 11)).foregroundStyle(Theme.muted) }
         }.padding(44).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

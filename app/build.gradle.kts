@@ -22,8 +22,8 @@ android {
     }
 
     androidResources { noCompress += listOf("gguf", "litertlm") }
-    // Keep the local ASR bundle; retired local LLM runtimes and prompts are never shipped.
-    packaging.jniLibs.excludes += setOf("**/libdictai_llm.so", "**/libdictai_llm_arm82.so", "**/liblitertlm_jni.so")
+    // Keep the local ASR and isolated LFM3 LLM bundles; retired LiteRT runtime is never shipped.
+    packaging.jniLibs.excludes += setOf("**/liblitertlm_jni.so")
 
     defaultConfig {
         applicationId = "com.uhama.whisperpin"
@@ -32,10 +32,11 @@ android {
         buildConfigField("boolean", "LOCAL_FORMAT_PROTOTYPE", localFormatPrototype.toString())
         buildConfigField("String", "SYNC_SUPABASE_URL", quotedConfig(syncSupabaseUrl.get()))
         buildConfigField("String", "SYNC_SUPABASE_PUBLISHABLE_KEY", quotedConfig(syncPublishableKey.get()))
-        // The same applicationId was also published by the Gemma pilots up to code 41.
-        // Keep updates newer than those builds so Android preserves the installed app's data.
-        versionCode = 50
-        versionName = "0.9.21-dictai-tinyasr"
+        // Keep versionCode strictly above all previously published builds (Gemma pilots <= 41,
+        // 0.9.19 code 48, 0.9.20 code 49, 0.9.21-tinyasr code 50) so HyperOS upgrades cleanly
+        // without silent INSTALL_FAILED_VERSION_DOWNGRADE while preserving app data.
+        versionCode = 51
+        versionName = "0.9.22-dictai"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk { abiFilters += "arm64-v8a" }
