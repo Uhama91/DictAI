@@ -617,21 +617,44 @@ class MainActivity : AppCompatActivity() {
             isSingleLine = false
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
             minLines = 5
+            maxLines = 10
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            movementMethod = android.text.method.ScrollingMovementMethod.getInstance()
+            setOnTouchListener { v, event ->
+                when (event.action) {
+                    android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_MOVE ->
+                        v.parent?.requestDisallowInterceptTouchEvent(true)
+                    android.view.MotionEvent.ACTION_UP ->
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
+            }
             gravity = Gravity.TOP or Gravity.START
             hint = "Dydy\ndidi => Dydy"
             setPadding(dp(16), dp(12), dp(16), dp(12))
             inkColors()
         }
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Mon vocabulaire")
             .setMessage("Une correction par ligne, au format « entendu => voulu ».")
             .setView(field)
-            .setPositiveButton("Enregistrer") { _, _ ->
-                Vocabulary.setRaw(this, SyncVocabulary.reconcileEdit(originalRaw, field.text.toString(), Vocabulary.getRaw(this)))
-                toast("Vocabulaire enregistré")
-            }
+            .setPositiveButton("Enregistrer", null)
             .setNegativeButton("Annuler", null)
-            .show()
+            .create()
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        dialog.show()
+        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val updated = runCatching {
+                SyncVocabulary.reconcileEdit(originalRaw, field.text.toString(), Vocabulary.getRaw(this))
+            }.getOrElse {
+                field.text.toString().lineSequence().map(String::trim).filter(String::isNotEmpty).joinToString("\n")
+            }
+            Vocabulary.setRaw(this, updated)
+            PreferenceSyncCoordinator.get(this).requestSync()
+            toast("Vocabulaire enregistré")
+            dialog.dismiss()
+        }
     }
 
     private fun showEngineDialog(row: LinearLayout) {
