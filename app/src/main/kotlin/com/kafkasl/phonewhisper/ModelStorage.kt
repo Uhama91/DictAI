@@ -77,25 +77,11 @@ object ModelStorage {
     fun writeDirectIntegrityMarker(staging: File, gguf: File, artifact: DirectModelArtifact): Boolean {
         if (!staging.isDirectory || gguf.parentFile?.canonicalFile != staging.canonicalFile) return false
         if (gguf.name != artifact.fileName || gguf.length() != artifact.expectedSizeBytes) return false
-        val marker = File(staging, DIRECT_INTEGRITY_MARKER)
-        val markerPart = File(staging, "$DIRECT_INTEGRITY_MARKER.part")
-        if (markerPart.exists() && !markerPart.delete()) return false
-
-        return try {
-            FileOutputStream(markerPart).use { fileOutput ->
-                val output = DataOutputStream(BufferedOutputStream(fileOutput))
-                output.writeUTF(DIRECT_INTEGRITY_MAGIC)
-                output.writeUTF(artifact.sha256)
-                output.writeLong(artifact.expectedSizeBytes)
-                output.writeLong(gguf.lastModified())
-                output.flush()
-                fileOutput.fd.sync()
-            }
-            if (marker.exists() && !marker.delete()) return false
-            markerPart.renameTo(marker)
-        } catch (_: IOException) {
-            markerPart.delete()
-            false
+        return writeAtomicMarker(staging, DIRECT_INTEGRITY_MARKER) { output ->
+            output.writeUTF(DIRECT_INTEGRITY_MAGIC)
+            output.writeUTF(artifact.sha256)
+            output.writeLong(artifact.expectedSizeBytes)
+            output.writeLong(gguf.lastModified())
         }
     }
 
@@ -128,20 +114,32 @@ object ModelStorage {
             if (!file.isFile || file.length() != artifact.expectedSizeBytes) return false
             artifact to file
         }
-        val marker = File(staging, BUNDLE_INTEGRITY_MARKER)
-        val markerPart = File(staging, "$BUNDLE_INTEGRITY_MARKER.part")
+        return writeAtomicMarker(staging, BUNDLE_INTEGRITY_MARKER) { output ->
+            output.writeUTF(BUNDLE_INTEGRITY_MAGIC)
+            output.writeInt(files.size)
+            files.forEach { (artifact, file) ->
+                output.writeUTF(artifact.fileName)
+                output.writeUTF(artifact.sha256)
+                output.writeLong(artifact.expectedSizeBytes)
+                output.writeLong(file.lastModified())
+            }
+        }
+    }
+
+    /** Canonical marker write: staging `.part`, fsync, atomic rename, rollback on I/O failure. */
+    private fun writeAtomicMarker(
+        staging: File,
+        markerName: String,
+        writePayload: (DataOutputStream) -> Unit,
+    ): Boolean {
+        val marker = File(staging, markerName)
+        val markerPart = File(staging, "$markerName.part")
         if (markerPart.exists() && !markerPart.delete()) return false
 
         return try {
             FileOutputStream(markerPart).use { fileOutput ->
                 val output = DataOutputStream(BufferedOutputStream(fileOutput))
-                output.writeUTF(BUNDLE_INTEGRITY_MAGIC)
-                files.forEach { (artifact, file) ->
-                    output.writeUTF(artifact.fileName)
-                    output.writeUTF(artifact.sha256)
-                    output.writeLong(artifact.expectedSizeBytes)
-                    output.writeLong(file.lastModified())
-                }
+                writePayload(output)
                 output.flush()
                 fileOutput.fd.sync()
             }
@@ -165,6 +163,7 @@ object ModelStorage {
         return try {
             DataInputStream(BufferedInputStream(FileInputStream(marker))).use { input ->
                 if (input.readUTF() != BUNDLE_INTEGRITY_MAGIC) return false
+                if (input.readInt() != files.size) return false
                 files.forEach { (artifact, file) ->
                     if (input.readUTF() != artifact.fileName) return false
                     if (input.readUTF() != artifact.sha256) return false

@@ -538,6 +538,7 @@ private class TinyAsrStreamingRecognizer(
 ) : LiveStreamingTranscriber.StreamingRecognizer {
     private val streamActive = AtomicBoolean(false)
     private val lock = Any()
+    private var closed = false
     private var loadedLang: String? = null
     private var loadedNative: TinyAsrNative? = null
 
@@ -556,6 +557,7 @@ private class TinyAsrStreamingRecognizer(
 
     /** Returns the resident model for [targetLang], closing the other one first when needed. */
     private fun loadedNativeFor(targetLang: String): TinyAsrNative = synchronized(lock) {
+        check(!closed) { "TinyAsrStreamingRecognizer is closed" }
         val cached = loadedNative
         if (loadedLang == targetLang && cached != null) return@synchronized cached
 
@@ -575,6 +577,7 @@ private class TinyAsrStreamingRecognizer(
 
     override fun close() {
         synchronized(lock) {
+            closed = true
             loadedNative?.close()
             loadedNative = null
             loadedLang = null

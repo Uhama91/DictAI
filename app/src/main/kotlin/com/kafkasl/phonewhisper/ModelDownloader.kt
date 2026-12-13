@@ -386,7 +386,14 @@ object ModelDownloader {
         partFile: File,
         onBytesDownloaded: (Long) -> Unit,
     ) {
-        client.newCall(Request.Builder().url(artifact.url).build()).execute().use { response ->
+        // Identity encoding keeps the compressed byte count and SHA-256 comparable to the manifest:
+        // OkHttp would otherwise decompress a gzip-encoded body and drop Content-Length.
+        client.newCall(
+            Request.Builder()
+                .url(artifact.url)
+                .header("Accept-Encoding", "identity")
+                .build(),
+        ).execute().use { response ->
             if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
             val body = response.body ?: throw IOException("Réponse vide")
             val announced = body.contentLength()
@@ -399,8 +406,11 @@ object ModelDownloader {
                     val buf = ByteArray(16384)
                     var n: Int
                     while (src.read(buf).also { n = it } != -1) {
-                        dst.write(buf, 0, n)
                         downloaded += n
+                        if (downloaded > artifact.compressedSizeBytes) {
+                            throw IOException("Téléchargement excédant la taille annoncée")
+                        }
+                        dst.write(buf, 0, n)
                         onBytesDownloaded(downloaded)
                     }
                     dst.fd.sync()

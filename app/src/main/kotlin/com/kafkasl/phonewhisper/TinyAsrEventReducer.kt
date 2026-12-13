@@ -20,9 +20,7 @@ class TinyAsrEventReducer {
     }
 
     /** Returns the latest snapshot without applying another event batch. */
-    fun snapshot(): LiveStreamingTranscriber.TextSnapshot = synchronized(this) {
-        buildSnapshot()
-    }
+    fun snapshot(): LiveStreamingTranscriber.TextSnapshot = synchronized(this) { lastSnapshot }
 
     private fun applyEvent(event: TinyJsonObject) {
         when ((event.values["type"] as? TinyJsonString)?.value) {
@@ -86,7 +84,7 @@ class TinyAsrEventReducer {
         return result.toString()
     }
 
-    /** Removes spaces that would otherwise start the text or follow a newline. */
+    /** Removes spaces that would otherwise start, end, or follow a newline in the text. */
     private fun normalizedText(text: String): String {
         val result = StringBuilder(text.length)
         var atStart = true
@@ -97,7 +95,7 @@ class TinyAsrEventReducer {
             atStart = false
             afterNewline = character == '\n'
         }
-        return result.toString()
+        return result.toString().trimEnd(' ')
     }
 
     private fun parseWords(value: TinyJsonValue?): List<TinyAsrWord>? {
@@ -264,24 +262,27 @@ private class TinyJsonParser(private val source: String) {
                 index++
             }
 
-            in '1'..'9' -> while (peek()?.isDigit() == true) index++
+            in '1'..'9' -> while (isAsciiDigit(peek())) index++
             else -> fail("Invalid number")
         }
 
         if (peek() == '.') {
             index++
-            if (peek()?.isDigit() != true) fail("Invalid number fraction")
-            while (peek()?.isDigit() == true) index++
+            if (!isAsciiDigit(peek())) fail("Invalid number fraction")
+            while (isAsciiDigit(peek())) index++
         }
 
         if (peek() == 'e' || peek() == 'E') {
             index++
             if (peek() == '+' || peek() == '-') index++
-            if (peek()?.isDigit() != true) fail("Invalid number exponent")
-            while (peek()?.isDigit() == true) index++
+            if (!isAsciiDigit(peek())) fail("Invalid number exponent")
+            while (isAsciiDigit(peek())) index++
         }
         return TinyJsonNumber(source.substring(start, index))
     }
+
+    private fun isAsciiDigit(character: Char?): Boolean =
+        character != null && character in '0'..'9'
 
     private fun parseLiteral(literal: String, value: TinyJsonValue): TinyJsonValue {
         if (!source.startsWith(literal, index)) fail("Invalid literal")

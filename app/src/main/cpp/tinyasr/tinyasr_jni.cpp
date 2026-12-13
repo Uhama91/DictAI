@@ -262,6 +262,7 @@ jlong native_open(JNIEnv * env, jobject, jstring asr_path, jstring vad_path, jst
         const std::string recognizer_path = to_std_string(env, asr_path);
         const std::string vad_path_copy = to_std_string(env, vad_path);
         const std::string paragraph_path = to_std_string(env, para_path);
+        if (env->ExceptionCheck()) return 0;
         if (recognizer_path.empty() || vad_path_copy.empty()) {
             throw_exception(env, "java/lang/IllegalArgumentException", "asrPath and vadPath must not be empty");
             return 0;
@@ -350,6 +351,7 @@ jlong native_begin_session(JNIEnv * env, jobject, jlong models_handle, jstring l
         const auto owner = acquire_models(env, models_handle);
         if (owner == nullptr) return 0;
         const std::string language_copy = language == nullptr ? std::string() : to_std_string(env, language);
+        if (env->ExceptionCheck()) return 0;
 
         // The library's helper threads inherit this thread's affinity.
         pin_to_big_cores();
@@ -506,7 +508,13 @@ JNIEXPORT jint JNI_OnLoad(JavaVM * vm, void *) {
         return JNI_ERR;
     }
 
-    g_string_class = static_cast<jclass>(env->NewGlobalRef(env->FindClass("java/lang/String")));
+    jclass string_class = env->FindClass("java/lang/String");
+    if (string_class == nullptr) {
+        env->ExceptionClear();
+        return JNI_ERR;
+    }
+    g_string_class = static_cast<jclass>(env->NewGlobalRef(string_class));
+    env->DeleteLocalRef(string_class);
     if (g_string_class == nullptr) {
         env->ExceptionClear();
         return JNI_ERR;
