@@ -11,12 +11,24 @@ import org.apache.commons.compress.compressors.bzip2.BZip2CompressorInputStream
 import java.io.*
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 
 data class DirectModelArtifact(
     val url: String,
     val fileName: String,
     val expectedSizeBytes: Long,
     val sha256: String,
+)
+
+/** One gzipped file of a multi-file runtime bundle, pinned by compressed and decompressed digests. */
+data class BundleFileArtifact(
+    val url: String,
+    val fileName: String,
+    val compressedSizeBytes: Long,
+    val compressedSha256: String,
+    val expectedSizeBytes: Long,
+    val sha256: String,
+    val gzipped: Boolean = true,
 )
 
 data class Model(
@@ -27,6 +39,7 @@ data class Model(
     val recommended: Boolean = false,
     val runtimeType: RuntimeModelType,
     val directArtifact: DirectModelArtifact? = null,
+    val bundleArtifacts: List<BundleFileArtifact> = emptyList(),
 ) {
     val runtimeLabel: String
         get() = when (runtimeType) {
@@ -38,6 +51,7 @@ data class Model(
             RuntimeModelType.WHISPER -> "sherpa-onnx · ONNX Whisper"
             RuntimeModelType.MOONSHINE -> "sherpa-onnx · ONNX Moonshine"
             RuntimeModelType.CTC -> "sherpa-onnx · ONNX CTC"
+            RuntimeModelType.TINYASR -> "tinyasr · Zipformer2"
         }
 }
 
@@ -55,6 +69,49 @@ val MODEL_CATALOG = listOf(
             fileName = "nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf",
             expectedSizeBytes = 751094240L,
             sha256 = "b94545b313b3223fda7b2857a52681da813935c2127643d1e9ff0c23d988089c",
+        ),
+    ),
+    // TinyASR ships as four pinned artifacts: two language archives, the VAD and paragraph model.
+    Model(
+        name = "TinyASR (FR/EN)",
+        archive = "tinyasr-fr-en-v8",
+        sizeMb = 64,
+        quality = "★★★★ Français/anglais · léger + paragraphes",
+        recommended = false,
+        runtimeType = RuntimeModelType.TINYASR,
+        bundleArtifacts = listOf(
+            BundleFileArtifact(
+                url = "https://raw.githubusercontent.com/dkaraush/tinyasr/70ba462fabf7683f1da0252f8223a94396aca4f6/models/fr-de.tzf.gz",
+                fileName = "fr-de.tzf",
+                compressedSizeBytes = 32274593L,
+                compressedSha256 = "bad824503ae2250abab9004e36e863746e540209e01200a2294314e185a6b226",
+                expectedSizeBytes = 37013290L,
+                sha256 = "18d414e8063fc51930fde88790432d1072043f8a23962c494371471d3cdbb4dc",
+            ),
+            BundleFileArtifact(
+                url = "https://raw.githubusercontent.com/dkaraush/tinyasr/70ba462fabf7683f1da0252f8223a94396aca4f6/models/en-es-it-pt.tzf.gz",
+                fileName = "en-es-it-pt.tzf",
+                compressedSizeBytes = 32201841L,
+                compressedSha256 = "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20",
+                expectedSizeBytes = 36923569L,
+                sha256 = "93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3",
+            ),
+            BundleFileArtifact(
+                url = "https://raw.githubusercontent.com/dkaraush/tinyasr/70ba462fabf7683f1da0252f8223a94396aca4f6/models/silero_vad.onnx.gz",
+                fileName = "silero_vad.onnx",
+                compressedSizeBytes = 1936861L,
+                compressedSha256 = "4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13",
+                expectedSizeBytes = 2204103L,
+                sha256 = "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
+            ),
+            BundleFileArtifact(
+                url = "https://raw.githubusercontent.com/dkaraush/tinyasr/70ba462fabf7683f1da0252f8223a94396aca4f6/models/tinypar.tpar.gz",
+                fileName = "tinypar.tpar",
+                compressedSizeBytes = 714848L,
+                compressedSha256 = "e8b35212b43fd673de7fd86ced813fe44a2b126132a52b1c394d227e04917f4c",
+                expectedSizeBytes = 809036L,
+                sha256 = "0a1d94dd4580a67ba3a38946ff66681e2640bf02e411604410a12b6103896ac9",
+            ),
         ),
     ),
     // Parakeet 0.6B v3 remains auto-detect; Nemotron receives the language per stream.
@@ -162,21 +219,25 @@ object ModelDownloader {
                 // This workspace is protected per model, so a retry can safely clear only its stale files.
                 workspace.deleteRecursively()
                 if (!workspace.mkdirs()) throw IOException("Impossible de préparer le stockage")
-                downloadFile(url, partFile, onState, directArtifact)
-                if (directArtifact != null) {
-                    if (!publishDirectArtifact(partFile, staging, finalDir, model)) {
-                        throw IOException("Validation ou publication du fichier GGUF impossible")
-                    }
+                if (model.bundleArtifacts.isNotEmpty()) {
+                    downloadModelBundle(workspace, staging, finalDir, model, onState)
                 } else {
-                    finalizeDownload(partFile, archiveFile)
-                    if (!staging.mkdirs()) throw IOException("Impossible de préparer l'extraction")
-                    extractTarBz2(archiveFile, staging) { progress ->
-                        onState(DownloadState.Extracting(progress))
-                    }
-                    val extracted = ModelStorage.extractedModelRoot(staging, model)
-                        ?: throw IOException("Structure du modèle invalide")
-                    if (!ModelStorage.publishValidatedModel(extracted, finalDir, model)) {
-                        throw IOException("Validation ou publication du modèle impossible")
+                    downloadFile(url, partFile, onState, directArtifact)
+                    if (directArtifact != null) {
+                        if (!publishDirectArtifact(partFile, staging, finalDir, model)) {
+                            throw IOException("Validation ou publication du fichier GGUF impossible")
+                        }
+                    } else {
+                        finalizeDownload(partFile, archiveFile)
+                        if (!staging.mkdirs()) throw IOException("Impossible de préparer l'extraction")
+                        extractTarBz2(archiveFile, staging) { progress ->
+                            onState(DownloadState.Extracting(progress))
+                        }
+                        val extracted = ModelStorage.extractedModelRoot(staging, model)
+                            ?: throw IOException("Structure du modèle invalide")
+                        if (!ModelStorage.publishValidatedModel(extracted, finalDir, model)) {
+                            throw IOException("Validation ou publication du modèle impossible")
+                        }
                     }
                 }
                 onState(DownloadState.Done)
@@ -259,6 +320,103 @@ object ModelDownloader {
         if (ModelStorage.publishValidatedModel(staging, finalDir, model)) return true
         ModelStorage.removeFinalIfInvalid(finalDir, model)
         return false
+    }
+
+    /** Download, verify and decompress every artifact of a multi-file bundle into staging. */
+    private fun downloadModelBundle(
+        workspace: File,
+        staging: File,
+        finalDir: File,
+        model: Model,
+        onState: (DownloadState) -> Unit,
+    ) {
+        val artifacts = model.bundleArtifacts
+        val totalCompressedBytes = artifacts.sumOf { it.compressedSizeBytes }
+        if (totalCompressedBytes <= 0L) throw IOException("Bundle vide")
+        if (!staging.mkdirs() && !staging.isDirectory) throw IOException("Impossible de préparer le staging")
+
+        val progressPublisher = WholePercentProgressPublisher { progress ->
+            onState(DownloadState.Downloading(progress, isDirect = true))
+        }
+        progressPublisher.publish(0f)
+
+        var completedCompressedBytes = 0L
+        artifacts.forEach { artifact ->
+            val partFile = File(workspace, "${artifact.fileName}.gz.part")
+            downloadBundlePart(artifact, partFile) { downloadedBytes ->
+                progressPublisher.publish(
+                    directDownloadProgress(completedCompressedBytes + downloadedBytes, totalCompressedBytes),
+                )
+            }
+            if (!ModelStorage.verifyFileSha256(
+                    partFile,
+                    artifact.compressedSizeBytes,
+                    artifact.compressedSha256,
+                )
+            ) {
+                throw IOException("Empreinte compressée invalide pour ${artifact.fileName}")
+            }
+            val stagedFile = File(staging, artifact.fileName)
+            if (stagedFile.exists() && !stagedFile.delete()) throw IOException("Fichier temporaire bloqué")
+            if (artifact.gzipped) {
+                decompressGzip(partFile, stagedFile)
+            } else if (!partFile.renameTo(stagedFile)) {
+                throw IOException("Publication locale impossible")
+            }
+            if (!ModelStorage.verifyFileSha256(stagedFile, artifact.expectedSizeBytes, artifact.sha256)) {
+                throw IOException("Empreinte décompressée invalide pour ${artifact.fileName}")
+            }
+            completedCompressedBytes += artifact.compressedSizeBytes
+            progressPublisher.publish(
+                directDownloadProgress(completedCompressedBytes, totalCompressedBytes),
+            )
+        }
+
+        if (!ModelStorage.writeBundleIntegrityMarker(staging, artifacts)) {
+            throw IOException("Scellement du bundle impossible")
+        }
+        progressPublisher.complete()
+        if (!ModelStorage.publishValidatedModel(staging, finalDir, model)) {
+            throw IOException("Validation ou publication du modèle impossible")
+        }
+    }
+
+    private fun downloadBundlePart(
+        artifact: BundleFileArtifact,
+        partFile: File,
+        onBytesDownloaded: (Long) -> Unit,
+    ) {
+        client.newCall(Request.Builder().url(artifact.url).build()).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body ?: throw IOException("Réponse vide")
+            val announced = body.contentLength()
+            if (announced >= 0L && announced != artifact.compressedSizeBytes) {
+                throw IOException("Taille annoncée inattendue")
+            }
+            var downloaded = 0L
+            body.byteStream().use { src ->
+                FileOutputStream(partFile).use { dst ->
+                    val buf = ByteArray(16384)
+                    var n: Int
+                    while (src.read(buf).also { n = it } != -1) {
+                        dst.write(buf, 0, n)
+                        downloaded += n
+                        onBytesDownloaded(downloaded)
+                    }
+                    dst.fd.sync()
+                }
+            }
+            if (downloaded != artifact.compressedSizeBytes) throw IOException("Téléchargement incomplet")
+        }
+    }
+
+    private fun decompressGzip(source: File, target: File) {
+        GZIPInputStream(FileInputStream(source)).use { input ->
+            FileOutputStream(target).use { output ->
+                input.copyTo(output, EXTRACTION_BUFFER_SIZE)
+                output.fd.sync()
+            }
+        }
     }
 
     private fun finalizeDownload(partFile: File, archiveFile: File) {

@@ -116,6 +116,8 @@ class LocalTranscriber private constructor(private var recognizer: OfflineRecogn
                 )
                 // GGUF is handled by the dedicated native runtime, not sherpa-onnx.
                 RuntimeModelType.GGUF -> null
+                // TinyASR streams through TinyAsrStreamingRecognizer, not sherpa-onnx.
+                RuntimeModelType.TINYASR -> null
             }
         }
     }
