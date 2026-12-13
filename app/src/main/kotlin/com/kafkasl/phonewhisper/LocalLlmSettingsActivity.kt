@@ -98,7 +98,7 @@ class LocalLlmSettingsActivity : AppCompatActivity() {
         })
 
         card.addView(TextView(this).apply {
-            text = "~0,98 Go (${LfmModelStore.formatBytes(LfmModelStore.EXPECTED_SIZE_BYTES)}) · 100 % hors-ligne"
+            text = "~0,70 Go (${LfmModelStore.formatBytes(LfmModelStore.EXPECTED_SIZE_BYTES)}) · 100 % hors-ligne"
             textSize = 14f
             setTextColor(palette.inkMuted)
             setPadding(0, dp(4), 0, dp(12))
@@ -240,7 +240,7 @@ class LocalLlmSettingsActivity : AppCompatActivity() {
                 activeDownload = false
                 cancellation = null
                 refreshIdleState()
-                toast("LFM3 1.7B installé")
+                toast("DictAI LFM2.5 1.2B installé")
             }
             LfmInstallState.Paused -> {
                 activeDownload = false

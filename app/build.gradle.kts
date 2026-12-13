@@ -35,8 +35,8 @@ android {
         // Keep versionCode strictly above all previously published builds (Gemma pilots <= 41,
         // 0.9.19 code 48, 0.9.20 code 49, 0.9.21-tinyasr code 50) so HyperOS upgrades cleanly
         // without silent INSTALL_FAILED_VERSION_DOWNGRADE while preserving app data.
-        versionCode = 51
-        versionName = "0.9.22-dictai"
+        versionCode = 52
+        versionName = "0.9.23-dictai"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk { abiFilters += "arm64-v8a" }

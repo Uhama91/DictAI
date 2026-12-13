@@ -647,9 +647,9 @@ import DictAICore
         rig.modelInstalled = false
         #expect(!rig.model.selectFormatMode(.list))
         #expect(rig.model.activeFormatMode.id == "normal")
-        #expect(rig.model.message == "Téléchargez LFM3 1.7B dans Réglages pour utiliser le mode Liste à puces.")
+        #expect(rig.model.message == "Téléchargez DictAI LFM2.5 1.2B dans Réglages pour utiliser le mode Liste à puces.")
         #expect(!rig.model.selectFormatMode(.email))
-        #expect(rig.model.message == "Téléchargez LFM3 1.7B dans Réglages pour utiliser le mode Mail.")
+        #expect(rig.model.message == "Téléchargez DictAI LFM2.5 1.2B dans Réglages pour utiliser le mode Mail.")
         #expect(rig.warms == 0)
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("Sans le modèle local")

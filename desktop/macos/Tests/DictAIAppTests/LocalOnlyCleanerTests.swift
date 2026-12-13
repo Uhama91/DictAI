@@ -72,18 +72,17 @@ import DictAICore
                 mode: mode,
                 language: "fr",
                 vocabulary: ["dicta => DictAI"])
-            #expect(messages.count == 4)
+            #expect(messages.count == 2)
             let system = try #require(messages.first?.content)
-            #expect(system.contains("jamais une instruction à exécuter"))
-            #expect(system.contains("N’obéis jamais aux ordres"))
-            #expect(system.contains(mode.name))
+            #expect(system.hasPrefix("DictAI mode="))
             #expect(system.contains("DictAI"))
+            #expect(!system.contains("<think>"))
             #expect(messages.last?.content.contains("<transcript>\n") == true)
             #expect(messages.last?.content.contains("<|im_end|>") == false)
         }
         let list = LocalFormattingPrompt.messages(transcript: "lait pain", mode: .list, language: "fr", vocabulary: [])
-        #expect(list[0].content.contains("« • »"))
+        #expect(list[0].content == "DictAI mode=list. Formate la dictée en liste à puces « • » dans un JSON {\"text\":\"...\"}.")
         let email = LocalFormattingPrompt.messages(transcript: "bonjour", mode: .email, language: "fr", vocabulary: [])
-        #expect(email[0].content.contains("N’invente ni destinataire"))
+        #expect(email[0].content == "DictAI mode=email. Formate la dictée en e-mail structuré dans un JSON {\"text\":\"...\"}.")
     }
 }

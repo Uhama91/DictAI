@@ -56,18 +56,15 @@ import DictAICore
         let recorded = try #require(state.capturedCompletionBodies.first)
         let json = try #require(try JSONSerialization.jsonObject(with: recorded) as? [String: Any])
         let messages = try #require(json["messages"] as? [[String: String]])
-        #expect(messages.count == 4)
+        #expect(messages.count == 2)
         #expect(messages[0]["role"] == "system")
         #expect(messages[1]["role"] == "user")
-        #expect(messages[2]["role"] == "assistant")
-        #expect(messages[3]["role"] == "user")
-        #expect(messages[3]["content"]?.contains("<transcript>\nbonjour marie peux tu valider le budget dictai\n</transcript>") == true)
+        #expect(messages[1]["content"]?.contains("<transcript>\nbonjour marie peux tu valider le budget dictai\n</transcript>") == true)
+        #expect(json["chat_template_kwargs"] == nil)
         #expect((json["temperature"] as? Double) == 0.0)
         #expect((json["repeat_penalty"] as? Double) == 1.0)
         #expect((json["grammar"] as? String) == LocalFormattingPrompt.jsonTextGrammar)
         #expect((json["stream"] as? Bool) == false)
-        let templateKwargs = try #require(json["chat_template_kwargs"] as? [String: Bool])
-        #expect(templateKwargs["enable_thinking"] == false)
 
         for _ in 0..<50 where !FileManager.default.fileExists(atPath: launchCounter.path) {
             try? await Task.sleep(nanoseconds: 20_000_000)
@@ -176,13 +173,13 @@ import DictAICore
             return args[index + 1]
         }
         #expect(value(after: "--model") == "/tmp/lfm3.gguf")
-        #expect(value(after: "--ctx-size") == "4096")
+        #expect(value(after: "--ctx-size") == "2048")
         #expect(value(after: "--batch-size") == "512")
         #expect(value(after: "--ubatch-size") == "512")
         #expect(value(after: "--flash-attn") == "on")
         #expect(value(after: "--cache-reuse") == "128")
-        #expect(value(after: "--reasoning") == "off")
-        #expect(value(after: "--reasoning-budget") == "0")
+        #expect(value(after: "--reasoning") == nil)
+        #expect(value(after: "--reasoning-budget") == nil)
         #expect(value(after: "--port") == "8123")
     }
 

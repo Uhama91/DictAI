@@ -68,8 +68,11 @@ class LocalOnlyModesAndOneShotTest {
         )
         assertTrue(listPrompt.contains("<transcript>"))
         assertFalse(listPrompt.substringAfterLast("<transcript>").substringBefore("</transcript>").contains("<|"))
+        assertTrue(listPrompt.contains("DictAI mode=list"))
         assertTrue(listPrompt.contains("•"))
-        assertTrue(listPrompt.endsWith("<|im_start|>assistant\n<think></think>\n"))
+        assertTrue(listPrompt.contains("Termes protégés : Maëlys"))
+        assertFalse(listPrompt.contains("<think>"))
+        assertTrue(listPrompt.endsWith("<|im_start|>assistant\n"))
 
         val emailPrompt = LfmFormattingPrompt.build(
             transcript = "bonjour marie merci pour le devis",
@@ -78,7 +81,9 @@ class LocalOnlyModesAndOneShotTest {
             protectedTerms = listOf("Marie"),
         )
         assertTrue(emailPrompt.contains("<transcript>"))
-        assertTrue(emailPrompt.contains("e-mail") || emailPrompt.contains("mail"))
-        assertTrue(emailPrompt.endsWith("<|im_start|>assistant\n<think></think>\n"))
+        assertTrue(emailPrompt.contains("DictAI mode=email"))
+        assertTrue(emailPrompt.contains("e-mail"))
+        assertFalse(emailPrompt.contains("<think>"))
+        assertTrue(emailPrompt.endsWith("<|im_start|>assistant\n"))
     }
 }

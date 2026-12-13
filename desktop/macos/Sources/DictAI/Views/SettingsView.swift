@@ -61,8 +61,8 @@ struct SettingsView: View {
                     Text("Le micro et la reconnaissance sont demandés à la première dictée. L’accessibilité permet le raccourci global et l’insertion dans un autre logiciel.").font(.caption).foregroundStyle(Theme.muted)
                     Button("Vérifier à nouveau") { permissionsRevision += 1; model.shortcut.start() }.font(.caption)
                 }.id(permissionsRevision)
-                group("Mise en forme locale (LFM3 1.7B)", icon: "wand.and.stars") {
-                    Text("En mode Normal, la dictée va directement de la reconnaissance vocale locale et du vocabulaire au texte inséré, sans aucun modèle de langage. Le modèle LFM3 1.7B sert uniquement, 100 % sur ce Mac, à mettre en forme les modes Liste à puces et Mail choisis dans la pastille (une seule dictée à la fois, puis retour automatique en Normal).").font(.caption).foregroundStyle(Theme.muted)
+                group("Mise en forme locale (DictAI LFM2.5 1.2B)", icon: "wand.and.stars") {
+                    Text("En mode Normal, la dictée va directement de la reconnaissance vocale locale et du vocabulaire au texte inséré, sans aucun modèle de langage. Le modèle DictAI LFM2.5 1.2B sert uniquement, 100 % sur ce Mac, à mettre en forme les modes Liste à puces et Mail choisis dans la pastille (une seule dictée à la fois, puis retour automatique en Normal).").font(.caption).foregroundStyle(Theme.muted)
                     LocalModelSettings(store: model.localModel)
                 }
                 Text("DictAI pour macOS · Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "développement")\nLe modèle vocal local dépend des langues disponibles sur le Mac. Les modèles Android ne sont pas copiés sur cet appareil.")
@@ -91,7 +91,7 @@ struct LocalModelSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Label(store.installed ? "LFM3 1.7B installé" : "LFM3 1.7B à télécharger",
+                Label(store.installed ? "DictAI LFM2.5 1.2B installé" : "DictAI LFM2.5 1.2B à télécharger",
                       systemImage: store.installed ? "checkmark.circle.fill" : "arrow.down.circle")
                 Spacer()
                 if store.downloading {
@@ -100,7 +100,7 @@ struct LocalModelSettings: View {
                 } else if store.installed {
                     Button("Supprimer") { store.delete() }
                 } else {
-                    Button("Télécharger (1 Go)") { store.download() }
+                    Button("Télécharger (~0,70 Go)") { store.download() }
                 }
             }
             if !store.statusText.isEmpty {

@@ -4541,7 +4541,7 @@ class OverlayService : Service() {
                     }
                     is DictationFormatSessionController.SelectionResult.RequiresModelDownload -> {
                         dismissFloatingMenu()
-                        toast("Téléchargez LFM3 1.7B pour ce mode")
+                        toast("Téléchargez DictAI LFM2.5 1.2B pour ce mode")
                         startActivity(Intent(this, LocalLlmSettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
@@ -4549,8 +4549,8 @@ class OverlayService : Service() {
         }
         val entries = listOf(
             entry(PostProcessingFormats.normal, "TinyASR + vocabulaire · instantané"),
-            entry(PostProcessingFormats.list, if (installed) "LFM3 local · 1 dictée" else "Télécharger LFM3 1.7B (~0,98 Go)"),
-            entry(PostProcessingFormats.email, if (installed) "LFM3 local · 1 dictée" else "Télécharger LFM3 1.7B (~0,98 Go)"),
+            entry(PostProcessingFormats.list, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 1.2B (~0,70 Go)"),
+            entry(PostProcessingFormats.email, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 1.2B (~0,70 Go)"),
             MenuEntry("Mes notes & historique", { showNotesOverlay(NotesView.Root) }, subtitle = "Notes, dossiers et historique"),
         )
         showFloatingMenu("Mode de dictée", entries)

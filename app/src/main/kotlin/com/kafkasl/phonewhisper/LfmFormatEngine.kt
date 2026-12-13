@@ -21,21 +21,27 @@ import java.util.concurrent.atomic.AtomicReference
  * cancellation and unload never block the UI thread or log raw transcript content.
  */
 internal object LfmFormatEngine {
-    const val DEFAULT_CONTEXT_SIZE = 2048
+    const val DEFAULT_CONTEXT_SIZE = 1024
+    const val MEDIUM_CONTEXT_SIZE = 2048
     const val EXTENDED_CONTEXT_SIZE = 4096
+    const val MEDIUM_CONTEXT_PROMPT_CHARS = 1_500
     const val EXTENDED_CONTEXT_PROMPT_CHARS = 4_000
     const val DEFAULT_TIMEOUT_MS = 15_000L
     const val DEFAULT_IDLE_UNLOAD_MS = 15 * 60 * 1000L
 
-    internal fun requiredContextSizeForPrompt(promptLength: Int): Int =
-        if (promptLength > EXTENDED_CONTEXT_PROMPT_CHARS) EXTENDED_CONTEXT_SIZE else DEFAULT_CONTEXT_SIZE
+    internal fun requiredContextSizeForPrompt(promptLength: Int): Int = when {
+        promptLength > EXTENDED_CONTEXT_PROMPT_CHARS -> EXTENDED_CONTEXT_SIZE
+        promptLength > MEDIUM_CONTEXT_PROMPT_CHARS -> MEDIUM_CONTEXT_SIZE
+        else -> DEFAULT_CONTEXT_SIZE
+    }
 
-    internal fun maxTokensForTranscript(transcriptLength: Int): Int =
-        if (transcriptLength > EXTENDED_CONTEXT_PROMPT_CHARS) {
+    internal fun maxTokensForTranscript(transcriptLength: Int): Int = when {
+        transcriptLength > EXTENDED_CONTEXT_PROMPT_CHARS ->
             ((transcriptLength / 2) + 256).coerceIn(256, 2048)
-        } else {
+        transcriptLength > MEDIUM_CONTEXT_PROMPT_CHARS ->
             ((transcriptLength / 2) + 128).coerceIn(128, 1024)
-        }
+        else -> ((transcriptLength / 2) + 96).coerceIn(96, 768)
+    }
 
     private val shared = LfmFormatEngineInstance()
 

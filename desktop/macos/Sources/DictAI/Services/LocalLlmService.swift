@@ -38,7 +38,7 @@ actor LocalLlmService {
         var errorDescription: String? {
             switch self {
             case .missingModel:
-                return "Modèle local absent. Téléchargez LFM3 1.7B dans les réglages, puis réessayez. Le texte brut est conservé."
+                return "Modèle local absent. Téléchargez DictAI LFM2.5 1.2B dans les réglages, puis réessayez. Le texte brut est conservé."
             case .missingServer:
                 return "llama-server est introuvable. Installez-le avec « brew install llama.cpp », puis réessayez. Le texte brut est conservé."
             case .tooLong:
@@ -102,14 +102,12 @@ actor LocalLlmService {
     nonisolated static func serverArguments(modelPath: String, port: Int) -> [String] {
         [
             "--model", modelPath,
-            "--ctx-size", "4096",
+            "--ctx-size", "2048",
             "--batch-size", "512",
             "--ubatch-size", "512",
             "--flash-attn", "on",
             "--cache-reuse", "128",
             "--n-gpu-layers", "99",
-            "--reasoning", "off",
-            "--reasoning-budget", "0",
             "--no-webui",
             "--host", "127.0.0.1",
             "--port", String(port),
@@ -143,7 +141,6 @@ actor LocalLlmService {
             "repeat_penalty": 1.0,
             "max_tokens": min(2048, max(256, transcript.count)),
             "grammar": LocalFormattingPrompt.jsonTextGrammar,
-            "chat_template_kwargs": ["enable_thinking": false],
             "stream": false,
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: body)

@@ -11,9 +11,9 @@ import org.junit.Test
 class AppVersionMonotonicityTest {
     @Test fun androidVersionCodeExceedsAllPreviouslyPublishedPreviewBuilds() {
         assertTrue(
-            "versionCode (${BuildConfig.VERSION_CODE}) must be strictly greater than 50 (0.9.21-dictai-tinyasr) to allow in-place updates on all devices",
-            BuildConfig.VERSION_CODE >= 51,
+            "versionCode (${BuildConfig.VERSION_CODE}) must be strictly greater than 51 (0.9.22-dictai) to allow in-place updates on all devices",
+            BuildConfig.VERSION_CODE >= 52,
         )
-        assertEquals("0.9.22-dictai", BuildConfig.VERSION_NAME)
+        assertEquals("0.9.23-dictai", BuildConfig.VERSION_NAME)
     }
 }

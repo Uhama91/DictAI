@@ -240,7 +240,7 @@ enum DictationPresentation { case compact, editor, window }
         let installed = localModelInstalledCheck?() ?? localModel.installed
         guard installed else {
             activeFormatMode = .normal
-            message = "Téléchargez LFM3 1.7B dans Réglages pour utiliser le mode \(mode.name)."
+            message = "Téléchargez DictAI LFM2.5 1.2B dans Réglages pour utiliser le mode \(mode.name)."
             return false
         }
         activeFormatMode = mode

@@ -104,14 +104,14 @@ compiled into libdictai_llm_arm82.so only (built with GGML_CPU_KLEIDIAI=ON on
 the ARMv8.2+a I8MM variant). The exact license text is included at
 assets/licenses/Apache-2.0.txt.
 
-Liquid AI LFM3-1.7B GGUF model
+DictAI LFM2.5 1.2B (fine-tuned) GGUF model
 ------------------------------
-The GGUF model (LFM3-1.7B-QAD-Q4_0.gguf) is never bundled in this APK. It is
-downloaded on demand by the user from LiquidAI/LFM3-1.7B-GGUF:
-https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF
+The GGUF model (dictai-lfm2.5-1.2b-v3-q4_0.gguf) is never bundled in this APK. It is
+downloaded on demand by the user from Uhama/dictai-lfm2.5-1.2b-gguf:
+https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf
 
-Use of the downloaded model is subject to the Liquid AI model license
-published at the repository URL above.
+Use of the downloaded model is subject to the license published at the
+repository URL above.
 
 Scope
 -----

@@ -492,12 +492,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(navigationHeader("Mise en forme locale"))
         root.addView(sectionHeader("Correction 100 % locale"))
         root.addView(TextView(this).apply {
-            text = "100 % local : TinyASR et le vocabulaire gèrent la dictée normale. LFM3 1.7B local ne sert que pour Liste à puces et Mail, via un glissement de la pastille vers le haut."
+            text = "100 % local : TinyASR et le vocabulaire gèrent la dictée normale. DictAI LFM2.5 1.2B local ne sert que pour Liste à puces et Mail, via un glissement de la pastille vers le haut."
             textSize = 15f
             setTextColor(palette.inkMuted)
             setPadding(0, 0, 0, dp(16))
         })
-        val localRow = settingsRow("Modèle local (LFM3 1.7B)", localModelStatusLabel()) {
+        val localRow = settingsRow("Modèle local (DictAI LFM2.5 1.2B)", localModelStatusLabel()) {
             startActivity(Intent(this, LocalLlmSettingsActivity::class.java))
         }
         localModelSub = localRow.findViewWithTag("subtitle")
@@ -595,7 +595,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun localModelStatusLabel(): String =
-        if (LfmFormatEngine.isModelInstalled(this)) "Installé · prêt hors-ligne" else "Non installé · ~0,98 Go"
+        if (LfmFormatEngine.isModelInstalled(this)) "Installé · prêt hors-ligne" else "Non installé · ~0,70 Go"
 
     private fun dictationSummary(): String {
         val model = ModelDownloader.reconcileSelectedModel(this)

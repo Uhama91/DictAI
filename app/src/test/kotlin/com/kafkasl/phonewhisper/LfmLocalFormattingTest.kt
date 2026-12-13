@@ -16,30 +16,58 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 class LfmLocalFormattingTest {
-    @Test fun pinnedLfm3ArtifactMatchesVerifiedBenchmarkSha256AndSize() {
+    @Test fun pinnedDictaiLfm25ArtifactMatchesVerifiedSha256AndSize() {
         val artifact = LfmModelStore.ARTIFACT
-        assertEquals("LFM3-1.7B-QAD-Q4_0.gguf", artifact.fileName)
-        assertEquals(1_049_615_680L, artifact.sizeBytes)
+        assertEquals("dictai-lfm2.5-1.2b-v3-q4_0.gguf", artifact.fileName)
+        assertEquals(695_755_488L, artifact.sizeBytes)
         assertEquals(
-            "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452",
+            "66f64171329e3855f7ca6b375f8f25b1159e2cc6418d6bbc1b14ddf1c53a1555",
             artifact.sha256,
         )
-        assertTrue(artifact.url.contains("cd0c74c575b5c416f3011b5b4c298077f26ca8c2"))
-        assertTrue(artifact.url.endsWith("/LFM3-1.7B-QAD-Q4_0.gguf"))
+        assertEquals("31cbbd4ba581904a263c29be4602a8dba7609518", LfmModelStore.MODEL_REVISION)
+        assertEquals(
+            "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf/resolve/31cbbd4ba581904a263c29be4602a8dba7609518/dictai-lfm2.5-1.2b-v3-q4_0.gguf",
+            artifact.url,
+        )
+        assertEquals("DictAI LFM2.5 1.2B (FR · ultra-rapide)", LfmModelStore.MODEL_TITLE)
     }
 
-    @Test fun promptDisablesThinkingWrapsTranscriptAndIncludesModeOneShot() {
-        val emailFormat = PostProcessingFormats.builtins.first { it.id == "email" }
-        val prompt = LfmFormattingPrompt.build(
+    @Test fun promptIsUltraShortExactChatMlWithoutThinkOrOneShot() {
+        val emailPrompt = LfmFormattingPrompt.build(
             transcript = "bonjour marie peux tu valider le budget de 1250 euros",
-            format = emailFormat,
+            format = PostProcessingFormats.builtins.first { it.id == "email" },
             language = DictationLanguage.FRENCH,
             protectedTerms = listOf("Marie", "DictAI"),
         )
-        assertTrue("Must disable LFM3 thinking mode", prompt.endsWith("<|im_start|>assistant\n<think></think>\n"))
-        assertTrue("Must wrap transcript in XML tag", prompt.contains("<transcript>"))
-        assertTrue("Must sanitize control tokens in input", !prompt.contains("<|im_end|>bonjour"))
-        assertTrue("Must include protected vocabulary terms", prompt.contains("Marie") && prompt.contains("DictAI"))
+        assertEquals(
+            "<|startoftext|><|im_start|>system\n" +
+                "DictAI mode=email. Formate la dictée en e-mail structuré dans un JSON {\"text\":\"...\"}.\n" +
+                "Termes protégés : Marie, DictAI<|im_end|>\n" +
+                "<|im_start|>user\n<transcript>\n" +
+                "bonjour marie peux tu valider le budget de 1250 euros\n</transcript><|im_end|>\n" +
+                "<|im_start|>assistant\n",
+            emailPrompt,
+        )
+        assertFalse(emailPrompt.contains("<think>"))
+        assertFalse(emailPrompt.contains("pour demain acheter"))
+
+        val listPrompt = LfmFormattingPrompt.build(
+            transcript = "lait pain",
+            format = PostProcessingFormats.builtins.first { it.id == "list" },
+            language = DictationLanguage.FRENCH,
+            protectedTerms = emptyList(),
+        )
+        assertTrue(listPrompt.contains("DictAI mode=list. Formate la dictée en liste à puces « • » dans un JSON {\"text\":\"...\"}."))
+        assertFalse(listPrompt.contains("Termes protégés"))
+        assertTrue(listPrompt.endsWith("<|im_start|>assistant\n"))
+
+        val normalPrompt = LfmFormattingPrompt.build(
+            transcript = "bonjour",
+            format = PostProcessingFormats.normal,
+            language = DictationLanguage.FRENCH,
+            protectedTerms = emptyList(),
+        )
+        assertTrue(normalPrompt.contains("DictAI mode=normal. Formate la dictée dans un JSON {\"text\":\"...\"}."))
         assertTrue("Must contain JSON text grammar", LfmFormattingPrompt.JSON_TEXT_GBNF.contains("root ::="))
         assertTrue("Grammar must enforce text key", LfmFormattingPrompt.JSON_TEXT_GBNF.contains("text"))
     }
@@ -108,6 +136,18 @@ class LfmLocalFormattingTest {
             ),
         )
 
+        // Rejects leaked HTML tags (zero-HTML guard)
+        for (html in listOf("<p>Bonjour</p>", "Bonjour<br>Merci", "<li>item</li>")) {
+            assertNull(
+                "Must reject HTML output: $html",
+                LfmFormattingPrompt.extractOutput(
+                    rawOutput = "{\"text\":\"$html\"}",
+                    sourceTranscript = "bonjour merci item",
+                    protectedTerms = emptyList(),
+                ),
+            )
+        }
+
         // Rejects leaked control tokens or think tags
         assertNull(
             LfmFormattingPrompt.extractOutput(
@@ -136,8 +176,8 @@ class LfmLocalFormattingTest {
             val sha256 = MessageDigest.getInstance("SHA-256")
                 .digest(bytes).joinToString("") { "%02x".format(it) }
             val artifact = LfmModelArtifact(
-                url = server.url("/LFM3-1.7B-QAD-Q4_0.gguf").toString(),
-                fileName = "LFM3-1.7B-QAD-Q4_0.gguf",
+                url = server.url("/dictai-lfm2.5-1.2b-v3-q4_0.gguf").toString(),
+                fileName = "dictai-lfm2.5-1.2b-v3-q4_0.gguf",
                 sizeBytes = bytes.size.toLong(),
                 sha256 = sha256,
             )
@@ -169,6 +209,20 @@ class LfmLocalFormattingTest {
             assertTrue(store.deleteInstalled())
             assertNull(store.installedModel())
             assertFalse(installed.exists())
+
+            // publish() reclaims stale installed-*/download-* siblings from older model pins
+            val staleInstalled = File(root, "installed-43a7d09a0e9cba91").apply { mkdirs(); File(this, "LFM3-1.7B-QAD-Q4_0.gguf").writeText("old") }
+            val staleDownload = File(root, "download-43a7d09a0e9cba91").apply { mkdirs(); File(this, "model.part").writeBytes(ByteArray(16)) }
+            val unrelated = File(root, "keep-me").apply { mkdirs(); File(this, "note.txt").writeText("keep") }
+            server.enqueue(
+                MockResponse().setBody(Buffer().write(bytes)).setHeader("ETag", "\"lfm-v2\""),
+            )
+            store.download(LfmDownloadCancellation()) {}
+            assertNotNull(store.installedModel())
+            assertFalse(staleInstalled.exists())
+            assertFalse(staleDownload.exists())
+            assertTrue(File(unrelated, "note.txt").exists())
+            assertTrue(store.deleteInstalled())
         } finally {
             server.shutdown()
             root.deleteRecursively()
@@ -177,7 +231,7 @@ class LfmLocalFormattingTest {
 
     @Test fun engineFormatsWithGbnfAndPropagatesCancellationAndUnload() {
         val root = Files.createTempDirectory("lfm-engine-test").toFile()
-        val modelFile = File(root, "LFM3-1.7B-QAD-Q4_0.gguf").apply { writeText("stub") }
+        val modelFile = File(root, "dictai-lfm2.5-1.2b-v3-q4_0.gguf").apply { writeText("stub") }
         try {
             val startedLatch = CountDownLatch(1)
             val releaseLatch = CountDownLatch(1)
@@ -270,7 +324,7 @@ class LfmLocalFormattingTest {
 
     @Test fun staleCancellationOfCompletedCoordinatorNeverCancelsSubsequentFormatCall() {
         val root = Files.createTempDirectory("lfm-engine-stale-cancel-test").toFile()
-        val modelFile = File(root, "LFM3-1.7B-QAD-Q4_0.gguf").apply { writeText("stub") }
+        val modelFile = File(root, "dictai-lfm2.5-1.2b-v3-q4_0.gguf").apply { writeText("stub") }
         try {
             val secondStartedLatch = CountDownLatch(1)
             val secondReleaseLatch = CountDownLatch(1)
@@ -354,24 +408,33 @@ class LfmLocalFormattingTest {
         }
     }
 
-    @Test fun engineUsesFastDefaultContextEscalatesForLongPromptsAndKeeps15MinIdle() {
-        assertEquals(2048, LfmFormatEngine.DEFAULT_CONTEXT_SIZE)
+    @Test fun engineUsesThreeTierContextSizesAndKeeps15MinIdle() {
+        assertEquals(1024, LfmFormatEngine.DEFAULT_CONTEXT_SIZE)
+        assertEquals(2048, LfmFormatEngine.MEDIUM_CONTEXT_SIZE)
         assertEquals(4096, LfmFormatEngine.EXTENDED_CONTEXT_SIZE)
+        assertEquals(1_500, LfmFormatEngine.MEDIUM_CONTEXT_PROMPT_CHARS)
+        assertEquals(4_000, LfmFormatEngine.EXTENDED_CONTEXT_PROMPT_CHARS)
         assertEquals(15 * 60 * 1000L, LfmFormatEngine.DEFAULT_IDLE_UNLOAD_MS)
-        assertEquals(2048, LfmFormatEngine.requiredContextSizeForPrompt(500))
-        assertEquals(4096, LfmFormatEngine.requiredContextSizeForPrompt(5_000))
-        assertEquals(128, LfmFormatEngine.maxTokensForTranscript(0))
-        assertEquals(158, LfmFormatEngine.maxTokensForTranscript(60))
+        assertEquals(1024, LfmFormatEngine.requiredContextSizeForPrompt(500))
+        assertEquals(1024, LfmFormatEngine.requiredContextSizeForPrompt(1_500))
+        assertEquals(2048, LfmFormatEngine.requiredContextSizeForPrompt(1_501))
+        assertEquals(2048, LfmFormatEngine.requiredContextSizeForPrompt(4_000))
+        assertEquals(4096, LfmFormatEngine.requiredContextSizeForPrompt(4_001))
+        assertEquals(96, LfmFormatEngine.maxTokensForTranscript(0))
+        assertEquals(126, LfmFormatEngine.maxTokensForTranscript(60))
+        assertEquals(768, LfmFormatEngine.maxTokensForTranscript(1_500))
+        assertEquals(878, LfmFormatEngine.maxTokensForTranscript(1_500 + 1))
         assertEquals(1024, LfmFormatEngine.maxTokensForTranscript(2_500))
-        assertTrue(LfmFormatEngine.maxTokensForTranscript(5_000) in 1025..2048)
+        assertEquals(2048, LfmFormatEngine.maxTokensForTranscript(4_001))
+        assertEquals(2048, LfmFormatEngine.maxTokensForTranscript(5_000))
 
         val root = Files.createTempDirectory("lfm-engine-ctx-test").toFile()
-        val modelFile = File(root, "LFM3-1.7B-QAD-Q4_0.gguf").apply { writeText("stub") }
+        val modelFile = File(root, "dictai-lfm2.5-1.2b-v3-q4_0.gguf").apply { writeText("stub") }
         try {
             val openedContexts = mutableListOf<Int>()
             val closedCount = java.util.concurrent.atomic.AtomicInteger(0)
             val bindings = object : LocalFormatNativeApi {
-                override val runtimeName = "fake-lfm3"
+                override val runtimeName = "fake-lfm25"
                 override fun open(path: ByteArray, contextSize: Int, threads: Int): Long = 1L
                 override fun generate(
                     handle: Long,
@@ -395,40 +458,57 @@ class LfmLocalFormattingTest {
             )
             val cleanup = PostProcessingFormats.builtins.first { it.id == "email" }
             try {
-                // Short dictation #1 -> opens 2048
+                // Short dictation -> opens the 1024 fast tier
                 assertEquals(
                     "Texte mis en forme.",
                     engine.formatWithModel(modelFile, "bonjour test court", cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
                 )
-                // Short dictation #2 -> reuses resident 2048 without reloading
-                assertEquals(
-                    "Texte mis en forme.",
-                    engine.formatWithModel(modelFile, "deuxième test court", cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
-                )
-                assertEquals(listOf(2048), openedContexts)
+                assertEquals(listOf(1024), openedContexts)
                 assertEquals(0, closedCount.get())
 
-                // Very long dictation -> escalates to 4096 and closes previous 2048 handle
+                // Medium dictation -> escalates to 2048
+                val mediumTranscript = "mot ".repeat(500)
+                assertEquals(
+                    "Texte mis en forme.",
+                    engine.formatWithModel(modelFile, mediumTranscript, cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
+                )
+                assertEquals(listOf(1024, 2048), openedContexts)
+                assertEquals(1, closedCount.get())
+
+                // Very long dictation -> escalates to 4096
                 val longTranscript = "mot ".repeat(1_200)
                 assertEquals(
                     "Texte mis en forme.",
                     engine.formatWithModel(modelFile, longTranscript, cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
                 )
-                assertEquals(listOf(2048, 4096), openedContexts)
-                assertEquals(1, closedCount.get())
+                assertEquals(listOf(1024, 2048, 4096), openedContexts)
+                assertEquals(2, closedCount.get())
 
                 // Subsequent short dictation -> keeps resident 4096 instead of thrashing back down
                 assertEquals(
                     "Texte mis en forme.",
                     engine.formatWithModel(modelFile, "troisième test court", cleanup, DictationLanguage.FRENCH, emptyList(), DictationCancellationCoordinator()),
                 )
-                assertEquals(listOf(2048, 4096), openedContexts)
+                assertEquals(listOf(1024, 2048, 4096), openedContexts)
             } finally {
                 engine.unload()
             }
         } finally {
             root.deleteRecursively()
         }
+    }
+
+    @Test fun mainActivityStaysStrictlyUnder1000Lines() {
+        val source: File = listOf(
+            java.io.File("app/src/main/kotlin/com/kafkasl/phonewhisper/MainActivity.kt"),
+            java.io.File("src/main/kotlin/com/kafkasl/phonewhisper/MainActivity.kt"),
+        ).firstOrNull { it.isFile } ?: error("MainActivity.kt introuvable depuis le répertoire de test")
+        val lineCount = java.io.BufferedReader(java.io.FileReader(source)).use { reader ->
+            var count = 0
+            while (reader.readLine() != null) count++
+            count
+        }
+        assertTrue("MainActivity.kt must stay < 1000 lines (was $lineCount)", lineCount < 1000)
     }
 
     @Test fun recommendedAsrThreadsScaleSafelyWithAvailableCores() {

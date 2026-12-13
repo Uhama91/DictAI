@@ -4,10 +4,10 @@ import Testing
 
 struct LocalLlmFormattingTests {
     @Test func pinnedLfm3MetadataMatchesVerifiedBenchmarkSha256AndSize() {
-        #expect(LocalLlmModelArtifact.lfm3.fileName == "LFM3-1.7B-QAD-Q4_0.gguf")
-        #expect(LocalLlmModelArtifact.lfm3.expectedSizeBytes == 1_049_615_680)
-        #expect(LocalLlmModelArtifact.lfm3.sha256 == "43a7d09a0e9cba91b63eb7052488b9564569bddfd65754d2e426465e572a7452")
-        #expect(LocalLlmModelArtifact.lfm3.downloadURL.absoluteString.contains("cd0c74c575b5c416f3011b5b4c298077f26ca8c2"))
+        #expect(LocalLlmModelArtifact.lfm3.fileName == "dictai-lfm2.5-1.2b-v3-q4_0.gguf")
+        #expect(LocalLlmModelArtifact.lfm3.expectedSizeBytes == 695_755_488)
+        #expect(LocalLlmModelArtifact.lfm3.sha256 == "66f64171329e3855f7ca6b375f8f25b1159e2cc6418d6bbc1b14ddf1c53a1555")
+        #expect(LocalLlmModelArtifact.lfm3.downloadURL.absoluteString == "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf/resolve/31cbbd4ba581904a263c29be4602a8dba7609518/dictai-lfm2.5-1.2b-v3-q4_0.gguf")
     }
 
     @Test func builtInModesCoverOnlyNormalListAndEmailWithLegacyFallbackToNormal() {
@@ -31,10 +31,16 @@ struct LocalLlmFormattingTests {
             language: "fr",
             vocabulary: ["maelis => Maëlys"]
         )
-        #expect(messages.count == 4) // system + 1-shot user + 1-shot assistant + user
+        #expect(messages.count == 2) // system + user (no one-shot example)
+        #expect(messages.first?.role == "system")
+        #expect(messages.first?.content == "DictAI mode=list. Formate la dictée en liste à puces « • » dans un JSON {\"text\":\"...\"}.\nTermes protégés : Maëlys")
         #expect(messages.last?.content.contains("<transcript>") == true)
         #expect(messages.last?.content.contains("<|im_end|>") == false)
+        #expect(messages.last?.content.contains("<think>") == false)
         #expect(LocalFormattingPrompt.jsonTextGrammar.contains("root ::="))
+
+        let emailMessages = LocalFormattingPrompt.messages(transcript: "bonjour", mode: .email, language: "fr", vocabulary: [])
+        #expect(emailMessages.first?.content == "DictAI mode=email. Formate la dictée en e-mail structuré dans un JSON {\"text\":\"...\"}.")
 
         let ok = try LocalFormattingPrompt.extractOutput(
             rawJSON: #"{"text":"• Lait\n• Pain\n• Œufs pour Maëlys"}"#,
@@ -56,6 +62,15 @@ struct LocalLlmFormattingTests {
                 sourceTranscript: "lait pain pour Maëlys",
                 protectedTerms: ["Maëlys"]
             )
+        }
+        for html in ["<p>Bonjour</p>", "Bonjour<br>Merci", "<li>item</li>"] {
+            #expect(throws: (any Error).self) {
+                _ = try LocalFormattingPrompt.extractOutput(
+                    rawJSON: "{\"text\": \"\(html)\"}",
+                    sourceTranscript: "bonjour merci item",
+                    protectedTerms: []
+                )
+            }
         }
     }
 }
