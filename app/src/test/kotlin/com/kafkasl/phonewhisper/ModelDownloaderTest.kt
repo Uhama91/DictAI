@@ -179,10 +179,11 @@ class ModelDownloaderTest {
         }
     }
 
-    @Test fun `catalog contains exactly the four supported models in product order`() {
+    @Test fun `catalog contains exactly the five supported models in product order`() {
         assertEquals(
             listOf(
                 "nemotron-3.5-asr-streaming-0.6b-Q8_0",
+                "tinyasr-fr-en-v8",
                 "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
                 "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
                 "nemotron-3.5-asr-streaming-0.6b-Q6_K",
@@ -190,10 +191,16 @@ class ModelDownloaderTest {
             MODEL_CATALOG.map { it.archive },
         )
         assertEquals(
-            listOf("Nemotron 3.5 Handy (FR/EN)", "Parakeet 0.6B (FR/EN)", "Nemotron 3.5 Live (FR/EN)", "Nemotron 3.5 Compact (FR/EN)"),
+            listOf(
+                "Nemotron 3.5 Handy (FR/EN)",
+                "TinyASR (FR/EN)",
+                "Parakeet 0.6B (FR/EN)",
+                "Nemotron 3.5 Live (FR/EN)",
+                "Nemotron 3.5 Compact (FR/EN)",
+            ),
             MODEL_CATALOG.map { it.name },
         )
-        assertEquals(listOf(true, false, false, false), MODEL_CATALOG.map { it.recommended })
+        assertEquals(listOf(true, false, false, false, false), MODEL_CATALOG.map { it.recommended })
 
         val ggufModels = MODEL_CATALOG.filter { it.runtimeType == RuntimeModelType.GGUF }
         assertEquals(
