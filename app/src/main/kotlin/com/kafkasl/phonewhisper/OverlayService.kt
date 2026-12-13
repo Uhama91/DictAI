@@ -2925,11 +2925,21 @@ class OverlayService : Service() {
         var touchInterrupted = false
         val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat()
         val gestureMode = PillGestureMode(touchSlop)
-        val notesGesture = VerticalSwipeGesture(touchSlop, maxOf(24 * dp, 3 * touchSlop))
-        val textGesture = VerticalSwipeGesture(touchSlop, maxOf(56 * dp, 3 * touchSlop))
+        val formatGesture = VerticalSwipeGesture(
+            touchSlop, maxOf(36 * dp, 3 * touchSlop),
+            direction = VerticalSwipeGesture.Direction.UP,
+        )
+        val textGesture = VerticalSwipeGesture(
+            touchSlop, maxOf(44 * dp, 3 * touchSlop),
+            direction = VerticalSwipeGesture.Direction.UP,
+        )
         val pauseGesture = VerticalSwipeGesture(
             touchSlop, maxOf(56 * dp, 3 * touchSlop),
             direction = VerticalSwipeGesture.Direction.DOWN,
+        )
+        val notesGesture = HorizontalSwipeGesture(
+            touchSlop, maxOf(36 * dp, 3 * touchSlop),
+            HorizontalSwipeGesture.Direction.LEFT,
         )
         var gestureReady = false
         fun hideGestureHint() {
@@ -2937,20 +2947,25 @@ class OverlayService : Service() {
             gestureReady = false
         }
         fun previewGesture(dx: Float, dy: Float) {
+            val format = formatGesture.progress(dx, dy)
             val up = textGesture.progress(dx, dy)
             val down = pauseGesture.progress(dx, dy)
             val left = notesGesture.progress(dx, dy)
-            val progress = maxOf(up, down, left)
+            val progress = maxOf(format, up, down, left)
             gestureHint.visibility = if (progress > 0f) View.VISIBLE else View.GONE
-            gestureHint.text = if (left > 0f) "↑ Mode" else if (up > 0f) {
-                when {
+            gestureHint.text = when {
+                format > 0f -> "↑ Format"
+                left > 0f -> if (activeRun != null || recoveredDraft != null) "← Archiver" else "← Notes"
+                up > 0f -> when {
                     purpose == DictationPurpose.NOTE -> "↑ Note"
                     panelHidden && isTranscriptEditable() -> "↑ Texte"
                     state == State.PAUSED || state == State.PAUSING -> "↑ Insérer"
                     isTranscriptEditable() -> "↑ Texte"
                     else -> ""
                 }
-            } else "↓ Pause"
+                down > 0f -> "↓ Pause"
+                else -> ""
+            }
             gestureHint.alpha = 0.35f + 0.65f * progress
             val ready = progress >= 1f
             if (ready && !gestureReady) pillView.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
@@ -2958,6 +2973,7 @@ class OverlayService : Service() {
         }
         val longPress = Runnable {
             if (!touchInterrupted && gestureMode.hold()) {
+                formatGesture.cancel()
                 textGesture.cancel()
                 pauseGesture.cancel()
                 notesGesture.cancel()
@@ -3072,6 +3088,10 @@ class OverlayService : Service() {
                     dragLastRawX = ev.rawX; dragLastRawY = ev.rawY
                     moved = false; touchInterrupted = false
                     gestureMode.begin()
+                    val canSelectFormat = (state == State.IDLE || state == State.MIC_UNARMED) &&
+                        activeRun == null && recoveredDraft == null &&
+                        !hasImageCaptureInFlight() && !imageDeliveryBusy
+                    formatGesture.begin(canSelectFormat)
                     notesGesture.begin(state == State.IDLE || state == State.MIC_UNARMED || isTranscriptEditable())
                     textGesture.begin(isTranscriptEditable())
                     pauseGesture.begin(state == State.RECORDING)
@@ -3084,6 +3104,7 @@ class OverlayService : Service() {
                     touchInterrupted = true
                     main.removeCallbacks(longPress)
                     hideGestureHint()
+                    formatGesture.cancel()
                     textGesture.cancel()
                     pauseGesture.cancel()
                     notesGesture.cancel()
@@ -3116,13 +3137,16 @@ class OverlayService : Service() {
                         if (moved) finishDrag()
                     } else if (gestureMode.mode == PillGestureMode.Mode.SHORTCUT) {
                         tapCoordinator.reset()
-                        val selectNotes = notesGesture.release(dx, dy)
+                        val selectFormat = formatGesture.release(dx, dy)
                         val showText = textGesture.release(dx, dy)
                         val pauseRecording = pauseGesture.release(dx, dy)
-                        if (selectNotes) {
-                            openSwipeUpMenu()
+                        val selectNotes = notesGesture.release(dx, dy)
+                        if (selectFormat) {
+                            showQuickFormatMenu()
                         } else if (pauseRecording && state == State.RECORDING) {
                             pauseRec()
+                        } else if (selectNotes) {
+                            archiveOrShowNotes()
                         } else if (showText && (state == State.PAUSED || state == State.PAUSING)) {
                             val run = activeRun
                             if (purpose == DictationPurpose.NOTE || panelHidden) {
@@ -3149,6 +3173,7 @@ class OverlayService : Service() {
                         }
                         handleTapDecision(tapCoordinator.onTap(surfaceState, now), now)
                     }
+                    formatGesture.cancel()
                     textGesture.cancel()
                     pauseGesture.cancel()
                     notesGesture.cancel()
@@ -4520,13 +4545,6 @@ class OverlayService : Service() {
         maybePromptFolderChoice()
     }
 
-    private fun openSwipeUpMenu() {
-        if (activeRun != null || recoveredDraft != null || hasImageCaptureInFlight() || imageDeliveryBusy ||
-            state == State.TRANSCRIBING || state == State.CANCELLING
-        ) { archiveOrShowNotes(); return }
-        showQuickFormatMenu()
-    }
-
     private fun showQuickFormatMenu() {
         val installed = LfmFormatEngine.isModelInstalled(this)
         val current = formatSession.currentMode()
@@ -4541,7 +4559,7 @@ class OverlayService : Service() {
                     }
                     is DictationFormatSessionController.SelectionResult.RequiresModelDownload -> {
                         dismissFloatingMenu()
-                        toast("Téléchargez DictAI LFM2.5 1.2B pour ce mode")
+                        toast("Téléchargez DictAI LFM2.5 350M pour ce mode")
                         startActivity(Intent(this, LocalLlmSettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 }
@@ -4549,8 +4567,8 @@ class OverlayService : Service() {
         }
         val entries = listOf(
             entry(PostProcessingFormats.normal, "TinyASR + vocabulaire · instantané"),
-            entry(PostProcessingFormats.list, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 1.2B (~0,70 Go)"),
-            entry(PostProcessingFormats.email, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 1.2B (~0,70 Go)"),
+            entry(PostProcessingFormats.list, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
+            entry(PostProcessingFormats.email, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
             MenuEntry("Mes notes & historique", { showNotesOverlay(NotesView.Root) }, subtitle = "Notes, dossiers et historique"),
         )
         showFloatingMenu("Mode de dictée", entries)

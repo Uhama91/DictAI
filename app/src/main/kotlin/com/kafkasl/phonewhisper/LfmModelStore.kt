@@ -89,17 +89,17 @@ internal class LfmModelStore internal constructor(
     fun download(cancellation: LfmDownloadCancellation, onState: (LfmInstallState) -> Unit) {
         val key = root.absolutePath
         if (!ACTIVE.add(key)) {
-            onState(LfmInstallState.Error("L’installation de DictAI LFM2.5 1.2B est déjà en cours."))
+            onState(LfmInstallState.Error("L’installation de DictAI LFM2.5 350M est déjà en cours."))
             return
         }
         try {
             cancellation.check()
             installedModel()?.let { onState(LfmInstallState.Installed(it)); return }
-            if (!workspace.isDirectory && !workspace.mkdirs()) fail("Impossible de préparer le stockage de DictAI LFM2.5 1.2B.")
+            if (!workspace.isDirectory && !workspace.mkdirs()) fail("Impossible de préparer le stockage de DictAI LFM2.5 350M.")
             // Recover a verified-but-unpublished file after a process interruption by verifying it anew.
             val stagedFile = File(staging, artifact.fileName)
             if (!partFile.exists() && stagedFile.isFile && stagedFile.length() == artifact.sizeBytes) {
-                if (!stagedFile.renameTo(partFile)) fail("Impossible de reprendre l’installation de DictAI LFM2.5 1.2B.")
+                if (!stagedFile.renameTo(partFile)) fail("Impossible de reprendre l’installation de DictAI LFM2.5 350M.")
             }
             if (partFile.length() > artifact.sizeBytes) clearPartial()
             if (partFile.length() != artifact.sizeBytes) {
@@ -153,7 +153,7 @@ internal class LfmModelStore internal constructor(
                 if (response.code != 200 && response.code != 206) {
                     fail(when (response.code) {
                         401, 403 -> "Le serveur ne permet pas ce téléchargement pour le moment. Réessayez plus tard."
-                        404 -> "Le modèle DictAI LFM2.5 1.2B est indisponible sur le serveur."
+                        404 -> "Le modèle DictAI LFM2.5 350M est indisponible sur le serveur."
                         416 -> {
                             clearPartial()
                             "La reprise n’est plus disponible. Touchez Reprendre pour télécharger une nouvelle copie."
@@ -184,11 +184,11 @@ internal class LfmModelStore internal constructor(
                 }
                 val available = root.usableSpace + if (append) 0L else partFile.length()
                 if (available < responseBytes + STORAGE_RESERVE_BYTES) {
-                    fail("Espace insuffisant pour terminer l’installation de DictAI LFM2.5 1.2B. Libérez de l’espace puis touchez Reprendre.")
+                    fail("Espace insuffisant pour terminer l’installation de DictAI LFM2.5 350M. Libérez de l’espace puis touchez Reprendre.")
                 }
                 val length = body.contentLength()
                 if (length >= 0L && length != responseBytes) {
-                    fail("La taille annoncée par le serveur ne correspond pas au modèle DictAI LFM2.5 1.2B.")
+                    fail("La taille annoncée par le serveur ne correspond pas au modèle DictAI LFM2.5 350M.")
                 }
                 // Truncate before changing the resume receipt so an interruption cannot pair old bytes
                 // with a new ETag. A missing/weak ETag permits this transfer but disables later resume.
@@ -233,7 +233,7 @@ internal class LfmModelStore internal constructor(
     }
 
     private fun verify(cancellation: LfmDownloadCancellation, onState: (LfmInstallState) -> Unit) {
-        if (partFile.length() != artifact.sizeBytes) fail("Le fichier DictAI LFM2.5 1.2B est incomplet. Touchez Reprendre.")
+        if (partFile.length() != artifact.sizeBytes) fail("Le fichier DictAI LFM2.5 350M est incomplet. Touchez Reprendre.")
         val digest = MessageDigest.getInstance("SHA-256")
         var checked = 0L
         var lastPercent = -1
@@ -260,10 +260,10 @@ internal class LfmModelStore internal constructor(
     }
 
     private fun publish(): File {
-        if (!staging.isDirectory && !staging.mkdirs()) fail("Impossible de finaliser l’installation de DictAI LFM2.5 1.2B.")
+        if (!staging.isDirectory && !staging.mkdirs()) fail("Impossible de finaliser l’installation de DictAI LFM2.5 350M.")
         val model = File(staging, artifact.fileName)
-        if (model.exists() && !model.delete()) fail("Impossible de finaliser l’installation de DictAI LFM2.5 1.2B.")
-        if (!partFile.renameTo(model)) fail("Impossible de finaliser l’installation de DictAI LFM2.5 1.2B.")
+        if (model.exists() && !model.delete()) fail("Impossible de finaliser l’installation de DictAI LFM2.5 350M.")
+        if (!partFile.renameTo(model)) fail("Impossible de finaliser l’installation de DictAI LFM2.5 350M.")
         FileOutputStream(File(staging, "integrity")).use { output ->
             DataOutputStream(output).apply {
                 writeUTF(INTEGRITY_MAGIC)
@@ -274,8 +274,8 @@ internal class LfmModelStore internal constructor(
             }
             output.fd.sync()
         }
-        if (finalDir.exists() && !finalDir.deleteRecursively()) fail("Impossible de remplacer l’installation incomplète de DictAI LFM2.5 1.2B.")
-        if (!staging.renameTo(finalDir)) fail("Impossible de publier le modèle DictAI LFM2.5 1.2B.")
+        if (finalDir.exists() && !finalDir.deleteRecursively()) fail("Impossible de remplacer l’installation incomplète de DictAI LFM2.5 350M.")
+        if (!staging.renameTo(finalDir)) fail("Impossible de publier le modèle DictAI LFM2.5 350M.")
         val installed = installedModel() ?: fail("La validation de l’installation a échoué.")
         workspace.deleteRecursively()
         runCatching {
@@ -321,13 +321,13 @@ internal class LfmModelStore internal constructor(
     }
 
     companion object {
-        const val MODEL_TITLE = "DictAI LFM2.5 1.2B (FR · ultra-rapide)"
-        const val MODEL_FILE = "dictai-lfm2.5-1.2b-v3-q4_0.gguf"
-        const val MODEL_REVISION = "31cbbd4ba581904a263c29be4602a8dba7609518"
-        const val EXPECTED_SIZE_BYTES = 695_755_488L
-        const val MODEL_SHA256 = "66f64171329e3855f7ca6b375f8f25b1159e2cc6418d6bbc1b14ddf1c53a1555"
+        const val MODEL_TITLE = "DictAI LFM2.5 350M (FR · ultra-rapide)"
+        const val MODEL_FILE = "dictai-lfm2.5-350m-v5-q4_0.gguf"
+        const val MODEL_REVISION = "3624c7ab0ad3b4226b206ea0cbc9066a64afa1bd"
+        const val EXPECTED_SIZE_BYTES = 219_312_832L
+        const val MODEL_SHA256 = "e671f12cb40e2dacb51e40df32ede4ac413770b0f08928dd583b3d5c481c7be8"
         val ARTIFACT = LfmModelArtifact(
-            "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf/resolve/$MODEL_REVISION/$MODEL_FILE",
+            "https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf/resolve/$MODEL_REVISION/$MODEL_FILE",
             MODEL_FILE,
             EXPECTED_SIZE_BYTES,
             MODEL_SHA256,

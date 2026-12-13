@@ -33,10 +33,10 @@ android {
         buildConfigField("String", "SYNC_SUPABASE_URL", quotedConfig(syncSupabaseUrl.get()))
         buildConfigField("String", "SYNC_SUPABASE_PUBLISHABLE_KEY", quotedConfig(syncPublishableKey.get()))
         // Keep versionCode strictly above all previously published builds (Gemma pilots <= 41,
-        // 0.9.19 code 48, 0.9.20 code 49, 0.9.21-tinyasr code 50) so HyperOS upgrades cleanly
+        // 0.9.19 code 48, 0.9.20 code 49, 0.9.21-tinyasr code 50, 0.9.23 code 52) so HyperOS upgrades cleanly
         // without silent INSTALL_FAILED_VERSION_DOWNGRADE while preserving app data.
-        versionCode = 52
-        versionName = "0.9.23-dictai"
+        versionCode = 53
+        versionName = "0.9.24-dictai"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk { abiFilters += "arm64-v8a" }

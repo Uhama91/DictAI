@@ -18,18 +18,18 @@ import java.util.concurrent.atomic.AtomicReference
 class LfmLocalFormattingTest {
     @Test fun pinnedDictaiLfm25ArtifactMatchesVerifiedSha256AndSize() {
         val artifact = LfmModelStore.ARTIFACT
-        assertEquals("dictai-lfm2.5-1.2b-v3-q4_0.gguf", artifact.fileName)
-        assertEquals(695_755_488L, artifact.sizeBytes)
+        assertEquals("dictai-lfm2.5-350m-v5-q4_0.gguf", artifact.fileName)
+        assertEquals(219_312_832L, artifact.sizeBytes)
         assertEquals(
-            "66f64171329e3855f7ca6b375f8f25b1159e2cc6418d6bbc1b14ddf1c53a1555",
+            "e671f12cb40e2dacb51e40df32ede4ac413770b0f08928dd583b3d5c481c7be8",
             artifact.sha256,
         )
-        assertEquals("31cbbd4ba581904a263c29be4602a8dba7609518", LfmModelStore.MODEL_REVISION)
+        assertEquals("3624c7ab0ad3b4226b206ea0cbc9066a64afa1bd", LfmModelStore.MODEL_REVISION)
         assertEquals(
-            "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf/resolve/31cbbd4ba581904a263c29be4602a8dba7609518/dictai-lfm2.5-1.2b-v3-q4_0.gguf",
+            "https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf/resolve/3624c7ab0ad3b4226b206ea0cbc9066a64afa1bd/dictai-lfm2.5-350m-v5-q4_0.gguf",
             artifact.url,
         )
-        assertEquals("DictAI LFM2.5 1.2B (FR · ultra-rapide)", LfmModelStore.MODEL_TITLE)
+        assertEquals("DictAI LFM2.5 350M (FR · ultra-rapide)", LfmModelStore.MODEL_TITLE)
     }
 
     @Test fun promptIsUltraShortExactChatMlWithoutThinkOrOneShot() {
@@ -176,8 +176,8 @@ class LfmLocalFormattingTest {
             val sha256 = MessageDigest.getInstance("SHA-256")
                 .digest(bytes).joinToString("") { "%02x".format(it) }
             val artifact = LfmModelArtifact(
-                url = server.url("/dictai-lfm2.5-1.2b-v3-q4_0.gguf").toString(),
-                fileName = "dictai-lfm2.5-1.2b-v3-q4_0.gguf",
+                url = server.url("/dictai-lfm2.5-350m-v5-q4_0.gguf").toString(),
+                fileName = "dictai-lfm2.5-350m-v5-q4_0.gguf",
                 sizeBytes = bytes.size.toLong(),
                 sha256 = sha256,
             )
@@ -231,7 +231,7 @@ class LfmLocalFormattingTest {
 
     @Test fun engineFormatsWithGbnfAndPropagatesCancellationAndUnload() {
         val root = Files.createTempDirectory("lfm-engine-test").toFile()
-        val modelFile = File(root, "dictai-lfm2.5-1.2b-v3-q4_0.gguf").apply { writeText("stub") }
+        val modelFile = File(root, "dictai-lfm2.5-350m-v5-q4_0.gguf").apply { writeText("stub") }
         try {
             val startedLatch = CountDownLatch(1)
             val releaseLatch = CountDownLatch(1)
@@ -324,7 +324,7 @@ class LfmLocalFormattingTest {
 
     @Test fun staleCancellationOfCompletedCoordinatorNeverCancelsSubsequentFormatCall() {
         val root = Files.createTempDirectory("lfm-engine-stale-cancel-test").toFile()
-        val modelFile = File(root, "dictai-lfm2.5-1.2b-v3-q4_0.gguf").apply { writeText("stub") }
+        val modelFile = File(root, "dictai-lfm2.5-350m-v5-q4_0.gguf").apply { writeText("stub") }
         try {
             val secondStartedLatch = CountDownLatch(1)
             val secondReleaseLatch = CountDownLatch(1)
@@ -429,7 +429,7 @@ class LfmLocalFormattingTest {
         assertEquals(2048, LfmFormatEngine.maxTokensForTranscript(5_000))
 
         val root = Files.createTempDirectory("lfm-engine-ctx-test").toFile()
-        val modelFile = File(root, "dictai-lfm2.5-1.2b-v3-q4_0.gguf").apply { writeText("stub") }
+        val modelFile = File(root, "dictai-lfm2.5-350m-v5-q4_0.gguf").apply { writeText("stub") }
         try {
             val openedContexts = mutableListOf<Int>()
             val closedCount = java.util.concurrent.atomic.AtomicInteger(0)

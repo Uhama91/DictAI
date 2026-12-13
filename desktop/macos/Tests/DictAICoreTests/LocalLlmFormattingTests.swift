@@ -4,10 +4,10 @@ import Testing
 
 struct LocalLlmFormattingTests {
     @Test func pinnedLfm3MetadataMatchesVerifiedBenchmarkSha256AndSize() {
-        #expect(LocalLlmModelArtifact.lfm3.fileName == "dictai-lfm2.5-1.2b-v3-q4_0.gguf")
-        #expect(LocalLlmModelArtifact.lfm3.expectedSizeBytes == 695_755_488)
-        #expect(LocalLlmModelArtifact.lfm3.sha256 == "66f64171329e3855f7ca6b375f8f25b1159e2cc6418d6bbc1b14ddf1c53a1555")
-        #expect(LocalLlmModelArtifact.lfm3.downloadURL.absoluteString == "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf/resolve/31cbbd4ba581904a263c29be4602a8dba7609518/dictai-lfm2.5-1.2b-v3-q4_0.gguf")
+        #expect(LocalLlmModelArtifact.lfm3.fileName == "dictai-lfm2.5-350m-v5-q4_0.gguf")
+        #expect(LocalLlmModelArtifact.lfm3.expectedSizeBytes == 219_312_832)
+        #expect(LocalLlmModelArtifact.lfm3.sha256 == "e671f12cb40e2dacb51e40df32ede4ac413770b0f08928dd583b3d5c481c7be8")
+        #expect(LocalLlmModelArtifact.lfm3.downloadURL.absoluteString == "https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf/resolve/3624c7ab0ad3b4226b206ea0cbc9066a64afa1bd/dictai-lfm2.5-350m-v5-q4_0.gguf")
     }
 
     @Test func builtInModesCoverOnlyNormalListAndEmailWithLegacyFallbackToNormal() {

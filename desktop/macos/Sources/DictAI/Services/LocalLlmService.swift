@@ -38,7 +38,7 @@ actor LocalLlmService {
         var errorDescription: String? {
             switch self {
             case .missingModel:
-                return "Modèle local absent. Téléchargez DictAI LFM2.5 1.2B dans les réglages, puis réessayez. Le texte brut est conservé."
+                return "Modèle local absent. Téléchargez DictAI LFM2.5 350M dans les réglages, puis réessayez. Le texte brut est conservé."
             case .missingServer:
                 return "llama-server est introuvable. Installez-le avec « brew install llama.cpp », puis réessayez. Le texte brut est conservé."
             case .tooLong:

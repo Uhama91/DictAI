@@ -104,11 +104,11 @@ compiled into libdictai_llm_arm82.so only (built with GGML_CPU_KLEIDIAI=ON on
 the ARMv8.2+a I8MM variant). The exact license text is included at
 assets/licenses/Apache-2.0.txt.
 
-DictAI LFM2.5 1.2B (fine-tuned) GGUF model
+DictAI LFM2.5 350M (fine-tuned) GGUF model
 ------------------------------
-The GGUF model (dictai-lfm2.5-1.2b-v3-q4_0.gguf) is never bundled in this APK. It is
-downloaded on demand by the user from Uhama/dictai-lfm2.5-1.2b-gguf:
-https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf
+The GGUF model (dictai-lfm2.5-350m-v5-q4_0.gguf) is never bundled in this APK. It is
+downloaded on demand by the user from Uhama/dictai-lfm2.5-350m-gguf:
+https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf
 
 Use of the downloaded model is subject to the license published at the
 repository URL above.

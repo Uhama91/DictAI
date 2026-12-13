@@ -30,7 +30,7 @@ private final class TransferToken: @unchecked Sendable {
     func cancel() { lock.lock(); cancelled = true; lock.unlock() }
 }
 
-/// Downloads `dictai-lfm2.5-1.2b-v3-q4_0.gguf` once, verifies its exact byte length and SHA-256, then publishes it atomically.
+/// Downloads `dictai-lfm2.5-350m-v5-q4_0.gguf` once, verifies its exact byte length and SHA-256, then publishes it atomically.
 @MainActor final class LocalModelStore: ObservableObject {
     typealias SessionFactory = (URLSessionDelegate) -> URLSession
     typealias DeleteHandler = @Sendable () -> Void
@@ -71,8 +71,8 @@ private final class TransferToken: @unchecked Sendable {
         installed = nowInstalled
         modelURL = nowInstalled ? targetURL : nil
         guard !downloading, (statusText.isEmpty || wasInstalled != nowInstalled) else { return }
-        statusText = nowInstalled ? "Modèle DictAI LFM2.5 1.2B installé sur ce Mac."
-            : "Téléchargez DictAI LFM2.5 1.2B une seule fois (~0,70 Go) : il reste sur ce Mac."
+        statusText = nowInstalled ? "Modèle DictAI LFM2.5 350M installé sur ce Mac."
+            : "Téléchargez DictAI LFM2.5 350M une seule fois (~219 Mo) : il reste sur ce Mac."
     }
 
     func download() {
@@ -84,7 +84,7 @@ private final class TransferToken: @unchecked Sendable {
             statusText = "Dossier du modèle inaccessible : " + error.localizedDescription
             return
         }
-        downloading = true; progress = 0; statusText = "Téléchargement de DictAI LFM2.5 1.2B…"
+        downloading = true; progress = 0; statusText = "Téléchargement de DictAI LFM2.5 350M…"
         let token = TransferToken(); transfer = token
         let delegate = LocalModelDownloadDelegate(partURL: partURL, onProgress: { [weak self] value in
             Task { @MainActor [weak self] in
@@ -162,7 +162,7 @@ private final class TransferToken: @unchecked Sendable {
         switch result {
         case .success:
             installed = true; modelURL = targetURL; progress = 1
-            statusText = "Modèle DictAI LFM2.5 1.2B installé et vérifié par empreinte SHA-256."
+            statusText = "Modèle DictAI LFM2.5 350M installé et vérifié par empreinte SHA-256."
         case .failure(let error):
             progress = 0; statusText = error.localizedDescription
             try? FileManager.default.removeItem(at: partURL)

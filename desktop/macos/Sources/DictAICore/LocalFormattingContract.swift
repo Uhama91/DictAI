@@ -9,16 +9,16 @@ public struct LocalLlmModelArtifact: Sendable, Equatable {
     public init(fileName: String, expectedSizeBytes: Int64, sha256: String, downloadURL: URL) {
         self.fileName = fileName; self.expectedSizeBytes = expectedSizeBytes; self.sha256 = sha256; self.downloadURL = downloadURL
     }
-    /// `dictai-lfm2.5-1.2b-v3-q4_0.gguf`, revision `31cbbd4b…`, benchmark-verified size and SHA-256.
+    /// `dictai-lfm2.5-350m-v5-q4_0.gguf`, revision `3624c7ab…`, benchmark-verified size and SHA-256.
     public static let lfm3 = LocalLlmModelArtifact(
-        fileName: "dictai-lfm2.5-1.2b-v3-q4_0.gguf",
-        expectedSizeBytes: 695_755_488,
-        sha256: "66f64171329e3855f7ca6b375f8f25b1159e2cc6418d6bbc1b14ddf1c53a1555",
-        downloadURL: URL(string: "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-gguf/resolve/31cbbd4ba581904a263c29be4602a8dba7609518/dictai-lfm2.5-1.2b-v3-q4_0.gguf")!
+        fileName: "dictai-lfm2.5-350m-v5-q4_0.gguf",
+        expectedSizeBytes: 219_312_832,
+        sha256: "e671f12cb40e2dacb51e40df32ede4ac413770b0f08928dd583b3d5c481c7be8",
+        downloadURL: URL(string: "https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf/resolve/3624c7ab0ad3b4226b206ea0cbc9066a64afa1bd/dictai-lfm2.5-350m-v5-q4_0.gguf")!
     )
 }
 
-/// The three on-device formats. `normal` is ASR + vocabulary only (zero LLM); `list` and `email` are formatted by the local DictAI LFM2.5 1.2B.
+/// The three on-device formats. `normal` is ASR + vocabulary only (zero LLM); `list` and `email` are formatted by the local DictAI LFM2.5 350M.
 public struct LocalFormattingMode: Identifiable, Sendable, Equatable {
     public let id: String
     public let name: String

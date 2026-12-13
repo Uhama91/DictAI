@@ -103,6 +103,63 @@ class OverlayServiceGestureRobolectricTest {
     }
 
     @Test
+    fun `upward swipe while recording restores the live overlay without opening format or notes`() {
+        val pill = field<FrameLayout>(service, "pill")
+        val recording = stateEnum("RECORDING")
+        invoke(service, "setState", recording)
+        setField(service, "panelHidden", true)
+        invoke(service, "setLivePreviewVisible", false)
+        assertEquals(View.GONE, field<View>(service, "livePanel").visibility)
+
+        sendDirect(pill, MotionEvent.ACTION_DOWN, 20f, 40f)
+        sendDirect(pill, MotionEvent.ACTION_MOVE, 20f, -80f)
+        sendDirect(pill, MotionEvent.ACTION_UP, 20f, -80f)
+
+        assertEquals(false, field<Boolean>(service, "panelHidden"))
+        assertEquals(true, field<Boolean>(service, "livePreviewVisible"))
+        assertEquals(View.VISIBLE, field<View>(service, "livePanel").visibility)
+        assertEquals(recording, field<Any>(service, "state"))
+        assertTrue(field<Any?>(service, "floatingMenu") == null)
+    }
+
+    @Test
+    fun `upward swipe while paused does not open format menu`() {
+        val pill = field<FrameLayout>(service, "pill")
+        invoke(service, "setState", stateEnum("PAUSED"))
+        setField(service, "panelHidden", true)
+        invoke(service, "setLivePreviewVisible", false)
+
+        sendDirect(pill, MotionEvent.ACTION_DOWN, 20f, 40f)
+        sendDirect(pill, MotionEvent.ACTION_MOVE, 20f, -80f)
+        sendDirect(pill, MotionEvent.ACTION_UP, 20f, -80f)
+
+        assertTrue(field<Any?>(service, "floatingMenu") == null)
+        assertEquals(
+            "PAUSED upward swipe restores the hidden live panel instead of opening formats",
+            false,
+            field<Boolean>(service, "panelHidden"),
+        )
+    }
+
+    @Test
+    fun `leftward swipe at rest opens Notes and History`() {
+        val pill = field<FrameLayout>(service, "pill")
+        invoke(service, "setState", stateEnum("IDLE"))
+        setField(service, "activeRun", null)
+        setField(service, "recoveredDraft", null)
+
+        sendDirect(pill, MotionEvent.ACTION_DOWN, 60f, 20f)
+        sendDirect(pill, MotionEvent.ACTION_MOVE, -60f, 20f)
+        sendDirect(pill, MotionEvent.ACTION_UP, -60f, 20f)
+
+        val menu = field<Any?>(service, "floatingMenu")
+        assertNotNull("A leftward swipe at rest must open Notes & History", menu)
+        val menuTexts = descendants(menu as View).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue(menuTexts.contains("Mes notes   ×"))
+        assertTrue(menuTexts.any { it.contains("Nouvelle note") })
+    }
+
+    @Test
     fun `cancelled upward swipe leaves the library and menus unchanged`() {
         val pill = field<FrameLayout>(service, "pill")
         send(pill, MotionEvent.ACTION_DOWN, 20f, 20f)
@@ -235,6 +292,23 @@ class OverlayServiceGestureRobolectricTest {
 
     private fun descendants(view: View): List<View> = listOf(view) + if (view is android.view.ViewGroup)
         (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
+
+    private fun stateEnum(name: String): Any =
+        Class.forName("com.kafkasl.phonewhisper.OverlayService\$State").enumConstants!!
+            .first { it.toString() == name }
+
+    private fun setField(target: Any, name: String, value: Any?) = target.javaClass.getDeclaredField(name)
+        .apply { isAccessible = true }.set(target, value)
+
+    /** Invoke the pill's own touch listener directly; see the rest-swipe test for why. */
+    private fun sendDirect(view: View, action: Int, x: Float, y: Float) {
+        val info = View::class.java.getDeclaredField("mListenerInfo").run { isAccessible = true; get(view) }
+        val listener = info.javaClass.getDeclaredField("mOnTouchListener").run {
+            isAccessible = true; get(info) as View.OnTouchListener
+        }
+        val event = MotionEvent.obtain(0L, SystemClock.uptimeMillis(), action, x, y, 0)
+        try { listener.onTouch(view, event) } finally { event.recycle() }
+    }
 
     private fun send(view: View, action: Int, x: Float, y: Float) {
         val event = MotionEvent.obtain(
