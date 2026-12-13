@@ -1,0 +1,295 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DictAI 100 % local — TinyASR + LFM3 one-shot (TO-BE)",
+    "subtitle": "Android + macOS : geste pastille, menu unifié, modes Normal / Liste / Mail, zéro cloud LLM",
+    "output": "docs/architecture/local-only-tinyasr-lfm3-plan.html",
+    "quality_profile": "showcase",
+    "locale": "fr"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "utilisateur",
+      "type": "external",
+      "label": "Utilisateur",
+      "sublabel": "Geste pastille glisser vers le haut",
+      "tag": "Android + macOS",
+      "explanation": "Déclenche la dictée depuis la pastille. Glisser vers le haut ouvre le menu unifié Normal / Liste / Mail (+ Mes notes & historique). Chaque choix Liste/Mail ne vaut que pour la dictée en cours : retour automatique à Normal ensuite."
+    },
+    {
+      "id": "menu-unifie",
+      "type": "frontend",
+      "label": "Menu unifié formats",
+      "sublabel": "Normal · Liste · Mail · Mes notes",
+      "tag": "OverlayService / OverlayView",
+      "explanation": "Android : OverlayService.showQuickFormatMenu. macOS : AppModel / DictationFormatMenu / OverlayView, même geste et mêmes libellés. Menu éphémère, sans état persistant : il transmet le mode choisi au contrôleur de session pour cette seule dictée."
+    },
+    {
+      "id": "controleur-session",
+      "type": "backend",
+      "label": "DictationFormatSessionController",
+      "sublabel": "One-shot puis retour Normal",
+      "tag": "select · takeMode · reset",
+      "explanation": "Android, responsabilité unique : select(mode, isLfmInstalled) → Applied, ou RequiresModelDownload (on reste en Normal). takeModeForDictation consomme le mode, resetAfterDictation le remet à Normal en succès, échec, timeout ou annulation. Aucun mode Liste/Mail ne survit à la dictée."
+    },
+    {
+      "id": "contrat-modes",
+      "type": "security",
+      "label": "Contrat de modes 100 % local & JSON strict",
+      "sublabel": "Android + macOS · GBNF {\"text\":\"…\"}",
+      "tag": "Anti-injection · vocabulaire protégé",
+      "explanation": "StrictJson.kt, PostProcessingFormats normal/list/email, LfmFormattingPrompt list/email, LocalFormattingMode .normal/.list/.email, resolve → .normal par défaut. Sortie LFM3 contrainte GBNF {\"text\":\"…\"} dans <transcript> : le texte dicté ne peut pas devenir une instruction (anti-injection) et le vocabulaire protégé n'est jamais réécrit."
+    },
+    {
+      "id": "tinyasr-vocabulaire",
+      "type": "backend",
+      "label": "TinyASR + Vocabulaire",
+      "sublabel": "Transcription sur appareil, zéro LLM",
+      "tag": "Mode Normal direct",
+      "explanation": "Transcription vocale locale et application du vocabulaire personnalisé. En mode Normal, le texte transcrit est inséré tel quel : aucun appel LLM, aucun réseau. C'est aussi la source du texte brut servant au repli si LFM3 échoue."
+    },
+    {
+      "id": "lfm3-local",
+      "type": "backend",
+      "label": "LFM3 1.7B local",
+      "sublabel": "LfmFormatEngine · LocalLlmService",
+      "tag": "Liste / Mail one-shot · warm",
+      "explanation": "Moteur de mise en forme entièrement sur l'appareil (Android LfmFormatEngine.warm, macOS LocalLlmService.shared.warm). Reçoit le texte TinyASR et le prompt du mode Liste ou Mail, produit le JSON strict {\"text\":\"…\"} puis le texte formaté est inséré. Modèle téléchargé une fois (~0,98 Go), jamais embarqué dans l'app."
+    },
+    {
+      "id": "insertion",
+      "type": "frontend",
+      "label": "Insertion dans l'app cible",
+      "sublabel": "Texte final sur l'appareil",
+      "tag": "Fin de dictée",
+      "explanation": "Point terminal du pipeline, en mode Normal comme en Liste/Mail ou en repli texte brut. Après l'insertion, le contrôleur de session est réarmé : la dictée suivante repart en Normal, sauf nouveau choix explicite de l'utilisateur dans le menu."
+    },
+    {
+      "id": "repli-texte-brut",
+      "type": "messagebus",
+      "label": "Repli texte brut",
+      "sublabel": "Échec / timeout / annulation LFM3",
+      "tag": "Toast « Mise en forme locale indisponible »",
+      "explanation": "Si LFM3 échoue, dépasse le délai ou est annulé, on insère le texte brut TinyASR + vocabulaire, sans mise en forme, avec un toast discret « Mise en forme locale indisponible ». La dictée n'est jamais perdue et le retour à Normal a toujours lieu."
+    },
+    {
+      "id": "reglages-modele",
+      "type": "frontend",
+      "label": "Réglages modèle LFM3",
+      "sublabel": "LocalLlmSettingsActivity",
+      "tag": "Télécharger LFM3 1.7B ~0,98 Go",
+      "explanation": "Si LFM3 est absent, select(mode, isLfmInstalled=false) renvoie RequiresModelDownload : on propose Télécharger LFM3 1.7B (~0,98 Go) dans LocalLlmSettingsActivity et on reste en Normal. Aucune dictée Liste/Mail silencieuse, aucun téléchargement surprise pendant la dictée."
+    },
+    {
+      "id": "purge-cloud",
+      "type": "security",
+      "label": "Purge complète providers IA cloud",
+      "sublabel": "Android + macOS · 0 appel cloud LLM",
+      "tag": "Zéro OpenRouter · zéro clé API",
+      "explanation": "Suppression de CloudCleanup, PostProcessingFormatsActivity, OpenRouter, des clés API, du sélecteur cloud, de « Texte corrigé » et des formats personnalisés cloud. Principe explicite : zéro appel cloud LLM, aucune clé ne quitte ni n'entre sur l'appareil. Le seul LLM est LFM3 1.7B, local."
+    },
+    {
+      "id": "tests-ci",
+      "type": "backend",
+      "label": "Versions, tests & CI native",
+      "sublabel": "Android 0.9.22-dictai (51) · macOS 0.4.16 (26)",
+      "tag": "Libs natives 16 Ko · 0 .gguf",
+      "explanation": "Preuves de la cible : Android versionCode 51 / 0.9.22-dictai, macOS 0.4.16 build 26, bibliothèques natives alignées 16 Ko, liblitertlm_jni.so rejetée, zéro .gguf embarqué (LFM3 téléchargé à part), MainActivity < 1000 lignes. Tests du contrat JSON strict, du one-shot et du repli."
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Appareil 100 % local — Android + macOS (aucun réseau LLM)",
+      "wraps": [
+        "menu-unifie",
+        "controleur-session",
+        "contrat-modes",
+        "tinyasr-vocabulaire",
+        "lfm3-local",
+        "insertion",
+        "repli-texte-brut",
+        "reglages-modele",
+        "purge-cloud"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "swipe-vers-menu",
+      "from": "utilisateur",
+      "to": "menu-unifie",
+      "label": "glisser vers le haut",
+      "variant": "emphasis"
+    },
+    {
+      "id": "menu-vers-controleur",
+      "from": "menu-unifie",
+      "to": "controleur-session",
+      "label": "choix Normal/Liste/Mail",
+      "variant": "emphasis"
+    },
+    {
+      "id": "controleur-vers-contrat",
+      "from": "controleur-session",
+      "to": "contrat-modes",
+      "label": "mode appliqué · JSON strict",
+      "variant": "security"
+    },
+    {
+      "id": "controleur-vers-tinyasr",
+      "from": "controleur-session",
+      "to": "tinyasr-vocabulaire",
+      "label": "Normal direct · zéro LLM",
+      "variant": "emphasis"
+    },
+    {
+      "id": "controleur-vers-lfm3",
+      "from": "controleur-session",
+      "to": "lfm3-local",
+      "label": "Liste/Mail one-shot",
+      "variant": "emphasis"
+    },
+    {
+      "id": "tinyasr-vers-lfm3",
+      "from": "tinyasr-vocabulaire",
+      "to": "lfm3-local",
+      "label": "texte transcrit",
+      "variant": "default"
+    },
+    {
+      "id": "lfm3-vers-contrat",
+      "from": "lfm3-local",
+      "to": "contrat-modes",
+      "label": "GBNF {\"text\":\"…\"} validé",
+      "variant": "security"
+    },
+    {
+      "id": "normal-vers-insertion",
+      "from": "tinyasr-vocabulaire",
+      "to": "insertion",
+      "label": "texte final",
+      "variant": "emphasis"
+    },
+    {
+      "id": "lfm3-vers-insertion",
+      "from": "lfm3-local",
+      "to": "insertion",
+      "label": "texte formaté",
+      "variant": "emphasis"
+    },
+    {
+      "id": "lfm3-vers-repli",
+      "from": "lfm3-local",
+      "to": "repli-texte-brut",
+      "label": "échec · timeout · annulation",
+      "variant": "dashed"
+    },
+    {
+      "id": "tinyasr-vers-repli",
+      "from": "tinyasr-vocabulaire",
+      "to": "repli-texte-brut",
+      "label": "texte brut + vocabulaire",
+      "variant": "dashed"
+    },
+    {
+      "id": "repli-vers-insertion",
+      "from": "repli-texte-brut",
+      "to": "insertion",
+      "label": "brut inséré + toast discret",
+      "variant": "dashed"
+    },
+    {
+      "id": "insertion-vers-controleur",
+      "from": "insertion",
+      "to": "controleur-session",
+      "label": "resetAfterDictation → Normal",
+      "variant": "dashed"
+    },
+    {
+      "id": "controleur-vers-reglages",
+      "from": "controleur-session",
+      "to": "reglages-modele",
+      "label": "RequiresModelDownload → reste Normal",
+      "variant": "dashed"
+    },
+    {
+      "id": "reglages-vers-lfm3",
+      "from": "reglages-modele",
+      "to": "lfm3-local",
+      "label": "téléchargement ~0,98 Go puis warm",
+      "variant": "dashed"
+    },
+    {
+      "id": "purge-vers-contrat",
+      "from": "purge-cloud",
+      "to": "contrat-modes",
+      "label": "0 appel OpenRouter / cloud",
+      "variant": "security"
+    },
+    {
+      "id": "purge-vers-lfm3",
+      "from": "purge-cloud",
+      "to": "lfm3-local",
+      "label": "seul LLM : LFM3 local",
+      "variant": "security"
+    },
+    {
+      "id": "tests-vers-contrat",
+      "from": "tests-ci",
+      "to": "contrat-modes",
+      "label": "tests JSON strict & anti-injection",
+      "variant": "dashed"
+    },
+    {
+      "id": "tests-vers-controleur",
+      "from": "tests-ci",
+      "to": "controleur-session",
+      "label": "tests one-shot & reset Normal",
+      "variant": "dashed"
+    },
+    {
+      "id": "tests-vers-purge",
+      "from": "tests-ci",
+      "to": "purge-cloud",
+      "label": "audit zéro cloud · 0 .gguf",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Pipeline geste pastille & one-shot (Boîte 4)",
+      "items": [
+        "Glisser vers le haut → menu unifié Normal / Liste / Mail, identique Android (OverlayService) et macOS (OverlayView)",
+        "Normal : TinyASR + vocabulaire, zéro LLM, insertion directe",
+        "Liste/Mail : texte TinyASR → LFM3 1.7B local (moteur warm) → insertion, puis retour automatique à Normal",
+        "LFM3 absent → Réglages modèle (~0,98 Go) en restant en Normal ; LFM3 en échec → repli texte brut + toast discret, jamais de dictée perdue"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Contrat de modes & session one-shot (Boîtes 1–2)",
+      "items": [
+        "Contrat unique Android+macOS : StrictJson, modes normal/list/email, prompt dans <transcript>, sortie GBNF {\"text\":\"…\"}",
+        "Anti-injection : le texte dicté ne devient jamais une instruction ; vocabulaire protégé jamais réécrit ; défaut resolve → .normal",
+        "DictationFormatSessionController : select → Applied ou RequiresModelDownload (reste Normal)",
+        "takeModeForDictation / resetAfterDictation : le mode Liste/Mail ne survit jamais à la dictée (succès, échec, timeout, annulation)"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Zéro cloud & preuves (Boîtes 3 & 5)",
+      "items": [
+        "Purge complète : CloudCleanup, PostProcessingFormatsActivity, OpenRouter, clés API, sélecteur cloud, « Texte corrigé », formats custom cloud supprimés",
+        "Principe explicite : 0 appel OpenRouter/cloud — le seul LLM est LFM3 1.7B, 100 % sur l'appareil",
+        "Versions : Android 0.9.22-dictai (versionCode 51), macOS 0.4.16 build 26",
+        "CI native : libs 16 Ko, liblitertlm_jni.so rejetée, zéro .gguf embarqué, MainActivity < 1000 lignes"
+      ]
+    }
+  ]
+}

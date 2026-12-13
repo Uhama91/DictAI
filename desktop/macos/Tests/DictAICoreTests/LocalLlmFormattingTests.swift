@@ -10,16 +10,17 @@ struct LocalLlmFormattingTests {
         #expect(LocalLlmModelArtifact.lfm3.downloadURL.absoluteString.contains("cd0c74c575b5c416f3011b5b4c298077f26ca8c2"))
     }
 
-    @Test func builtInModesCoverCleanupCorrectedListEmailAndResolveCustomFormats() {
+    @Test func builtInModesCoverOnlyNormalListAndEmailWithLegacyFallbackToNormal() {
         let doc = try! SyncDocument().recording([
             "format:11111111-1111-4111-8111-111111111111": #"{"name":"Compte-rendu","instructions":"Structure en décisions et actions."}"#
         ], actor: "22222222-2222-4222-8222-222222222222")
         let all = LocalFormattingMode.all(from: doc)
-        #expect(all.map(\.id).prefix(4) == ["cleanup", "corrected", "list", "email"])
-        #expect(all.last?.id == "11111111-1111-4111-8111-111111111111")
-        #expect(all.last?.name == "Compte-rendu")
+        #expect(all.map(\.id) == ["normal", "list", "email"])
         #expect(LocalFormattingMode.resolve(id: "email", in: doc).id == "email")
-        #expect(LocalFormattingMode.resolve(id: "unknown-id", in: doc).id == "cleanup")
+        #expect(LocalFormattingMode.resolve(id: "list", in: doc).id == "list")
+        #expect(LocalFormattingMode.resolve(id: "cleanup", in: doc).id == "normal")
+        #expect(LocalFormattingMode.resolve(id: "corrected", in: doc).id == "normal")
+        #expect(LocalFormattingMode.resolve(id: "unknown-id", in: doc).id == "normal")
     }
 
     @Test func promptSanitizesSpecialTokensAndExtractsStrictJsonTextWithVocabularyGuard() throws {
