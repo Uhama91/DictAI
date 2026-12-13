@@ -40,7 +40,7 @@ class OverlayStoredMediaRobolectricTest {
         listOf("transcript_notes", "transcript_note_folders", "dictation_draft", "note_capture", "dictai_formats")
             .forEach(::snapshotAndClear)
         context.getSharedPreferences("dictai_formats", Context.MODE_PRIVATE).edit()
-            .putString("selected", "cleanup").commit()
+            .putString("selected", "normal").commit()
         ShadowSettings.setCanDrawOverlays(true)
 
         imageStore = NoteImageStore(context)

@@ -57,7 +57,6 @@ class MainActivity : AppCompatActivity() {
     private var audioRowSub: TextView? = null
     private var accRowSub: TextView? = null
     private var overlayRowSub: TextView? = null
-    private var activeModeSub: TextView? = null
     private var localModelSub: TextView? = null
     private var formattingSummarySub: TextView? = null
     private var modelContainer: LinearLayout? = null
@@ -119,7 +118,6 @@ class MainActivity : AppCompatActivity() {
         audioRowSub = null
         accRowSub = null
         overlayRowSub = null
-        activeModeSub = null
         localModelSub = null
         formattingSummarySub = null
         modelContainer = null
@@ -491,33 +489,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildFormattingPage(): LinearLayout {
         val root = vertical(0, 0)
-        root.addView(navigationHeader("Correction du texte"))
-        root.addView(sectionHeader("Correction facultative"))
+        root.addView(navigationHeader("Mise en forme locale"))
+        root.addView(sectionHeader("Correction 100 % locale"))
         root.addView(TextView(this).apply {
-            text = "La transcription reste sur l’appareil. La correction locale (LFM3 1.7B) fonctionne 100 % hors-ligne ; la correction cloud passe par OpenRouter."
+            text = "100 % local : TinyASR et le vocabulaire gèrent la dictée normale. LFM3 1.7B local ne sert que pour Liste à puces et Mail, via un glissement de la pastille vers le haut."
             textSize = 15f
             setTextColor(palette.inkMuted)
             setPadding(0, 0, 0, dp(16))
         })
-        val preferences = PersistencePrefs(this)
-        val engineRow = settingsRow("Correction IA", engineLabel(preferences))
-        engineRow.setOnClickListener { showEngineDialog(engineRow) }
-        root.addView(engineRow)
-        val modeRow = settingsRow("Mode actif", PostProcessingFormats(this).selected().name) {
-            startActivity(Intent(this, PostProcessingFormatsActivity::class.java))
-        }
-        activeModeSub = modeRow.findViewWithTag("subtitle")
-        root.addView(modeRow)
         val localRow = settingsRow("Modèle local (LFM3 1.7B)", localModelStatusLabel()) {
             startActivity(Intent(this, LocalLlmSettingsActivity::class.java))
         }
         localModelSub = localRow.findViewWithTag("subtitle")
         root.addView(localRow)
-        root.addView(settingsRow("Modèle cloud", preferences.cloudModel().label) { showCloudModelDialog() })
-        val credentialStore = SecureCredentialStore(this)
-        root.addView(settingsRow("Clé OpenRouter",
-            if (credentialStore.has()) "Clé enregistrée (masquée)" else "Aucune clé enregistrée",
-        ) { showCredentialDialog() })
         root.addView(sectionHeader("Diagnostics"))
         root.addView(settingsRow("Dernière correction", "Diagnostic copiable de la dernière dictée") {
             showPostprocessingDiagnostic()
@@ -610,12 +594,6 @@ class MainActivity : AppCompatActivity() {
         NumberStyle.UNCHANGED -> "Conserver la transcription"
     }
 
-    private fun engineLabel(preferences: PersistencePrefs): String = when (preferences.formattingEngine) {
-        "local" -> "Local · LFM3 1.7B (hors-ligne)"
-        "cloud" -> "Cloud · OpenRouter"
-        else -> "Désactivé · vocabulaire et nombres conservés"
-    }
-
     private fun localModelStatusLabel(): String =
         if (LfmFormatEngine.isModelInstalled(this)) "Installé · prêt hors-ligne" else "Non installé · ~0,98 Go"
 
@@ -625,7 +603,7 @@ class MainActivity : AppCompatActivity() {
         return "${languageLabel(PersistencePrefs(this).dictationLanguage)} · ${model?.name ?: "modèle vocal à choisir"}"
     }
 
-    private fun formattingSummary(): String = engineLabel(PersistencePrefs(this))
+    private fun formattingSummary(): String = "100 % local · Normal, Liste et Mail"
 
     override fun onResume() {
         super.onResume()
@@ -638,27 +616,6 @@ class MainActivity : AppCompatActivity() {
             )
         }
         refresh()
-    }
-
-    private fun showEngineDialog(row: LinearLayout) {
-        val preferences = PersistencePrefs(this)
-        val values = listOf("local", "cloud", "off")
-        val labels = values.map {
-            when (it) {
-                "local" -> "Local — LFM3 1.7B (hors-ligne)"
-                "cloud" -> "Cloud — OpenRouter"
-                else -> "Désactivé"
-            }
-        }.toTypedArray()
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Correction IA")
-            .setSingleChoiceItems(labels, values.indexOf(preferences.formattingEngine)) { dialog, index ->
-                preferences.formattingEngine = values[index]
-                row.findViewWithTag<TextView>("subtitle").text = engineLabel(preferences)
-                dialog.dismiss()
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
     }
 
     private fun showPostprocessingDiagnostic() {
@@ -796,7 +753,6 @@ class MainActivity : AppCompatActivity() {
         audioRowSub?.text = if (audio) "Autorisé" else "À autoriser"
         accRowSub?.text = accessibilityStatus.subtitle
         overlayRowSub?.text = overlayStatusLabel()
-        activeModeSub?.text = PostProcessingFormats(this).selected().name
         localModelSub?.text = localModelStatusLabel()
         formattingSummarySub?.text = formattingSummary()
 
@@ -910,51 +866,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showCloudModelDialog() {
-        val prefs = PersistencePrefs(this)
-        val models = CloudModelCatalog.all
-        val checked = models.indexOf(prefs.cloudModel())
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Modèle de nettoyage")
-            .setSingleChoiceItems(models.map { it.label }.toTypedArray(), checked) { dialog, which ->
-                prefs.setCloudModel(models[which])
-                dialog.dismiss()
-                recreate()
-            }
-            .show()
-    }
-
-    private fun showCredentialDialog() {
-        val field = EditText(this).apply {
-            hint = "Clé API"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setTextColor(palette.ink)
-            setHintTextColor(palette.inkMuted)
-        }
-        val store = SecureCredentialStore(this)
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Clé OpenRouter")
-            .setMessage("La clé est chiffrée sur cet appareil et n’est jamais affichée à nouveau.")
-            .setView(field)
-            .setPositiveButton("Enregistrer") { _, _ ->
-                when (store.save(field.text.toString())) {
-                    CredentialSaveResult.Saved -> {
-                        toast("Clé enregistrée")
-                        recreate()
-                    }
-                    CredentialSaveResult.Rejected -> toast("Saisissez une clé OpenRouter")
-                    CredentialSaveResult.Failed -> toast("Stockage sécurisé indisponible")
-                }
-            }
-            .setNeutralButton("Supprimer") { _, _ ->
-                val deleted = store.delete()
-                toast(credentialDeletionFeedback(deleted))
-                if (deleted) recreate()
-            }
-            .setNegativeButton("Annuler", null)
-            .show()
-    }
-
     private fun languageLabel(language: DictationLanguage) = when (language) {
         DictationLanguage.FRENCH -> "Français"
         DictationLanguage.ENGLISH -> "English"
@@ -985,7 +896,5 @@ class MainActivity : AppCompatActivity() {
         private const val LP_MATCH = LinearLayout.LayoutParams.MATCH_PARENT
         private const val LP_WRAP = LinearLayout.LayoutParams.WRAP_CONTENT
 
-        internal fun credentialDeletionFeedback(deleted: Boolean): String =
-            if (deleted) "Clé supprimée" else "Suppression de la clé impossible"
     }
 }

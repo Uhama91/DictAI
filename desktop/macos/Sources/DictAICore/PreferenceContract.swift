@@ -2,10 +2,11 @@ import Foundation
 
 public enum PreferenceContract {
     private static let booleanKeys: Set<String> = ["trailing_space", "show_transcript", "light_text_cleanup"]
+    // Legacy cloud values (`formatting_engine=cloud`, `cloud_cleanup_model`) are never written again;
+    // inbound sync still tolerates them through the forward-compatibility path below.
     private static let values: [String: Set<String>] = [
         "dictation_language": ["fr", "en"], "number_style": ["DIGITS", "WORDS", "UNCHANGED"],
-        "theme_mode": ["system", "light", "dark"], "formatting_engine": ["off", "local", "cloud"],
-        "cloud_cleanup_model": ["mistral-small-3-2", "gpt-5-4-nano", "gemini-3-1-flash-lite", "deepseek-v4-flash-0731", "qwen3-5-flash-02-23"],
+        "theme_mode": ["system", "light", "dark"], "formatting_engine": ["off", "local"],
         "trailing_space": ["true", "false"], "show_transcript": ["true", "false"], "light_text_cleanup": ["true", "false"]
     ]
     private static let prefNameRegex = try! NSRegularExpression(pattern: #"^[a-z][a-z0-9_]{0,63}\z"#)
@@ -33,7 +34,14 @@ public enum PreferenceContract {
                 try require(!isForbiddenSecretKey(name), "Préférence secrète non autorisée en synchronisation.")
             }
             if name == "selected_format" {
-                if let value { try require(["cleanup", "corrected", "list", "email"].contains(value) || isUUID(value), "Format sélectionné invalide.") }
+                if let value {
+                    if allowForwardCompatPrefs {
+                        // Legacy ids (`cleanup`, `corrected`, custom UUIDs) merge safely and resolve to Normal.
+                        try require(["normal", "list", "email", "cleanup", "corrected"].contains(value) || isUUID(value), "Format sélectionné invalide.")
+                    } else {
+                        try require(["normal", "list", "email"].contains(value), "Format sélectionné invalide.")
+                    }
+                }
             } else if let allowed = values[name] {
                 if let value {
                     if !allowForwardCompatPrefs || booleanKeys.contains(name) {

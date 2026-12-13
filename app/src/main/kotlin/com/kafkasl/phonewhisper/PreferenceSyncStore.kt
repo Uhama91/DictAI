@@ -160,7 +160,17 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
             val prefName = k.removePrefix("pref:")
             if (!SyncPreferenceContract.isValidPrefName(prefName)) continue
             val enumAllowlist = knownEnumAllowlists[prefName]
-            if (k !in synchronizedPreferences) {
+            if (k == "pref:selected_format") {
+                // Custom formats are no longer created locally, but the journal winner must be
+                // preserved verbatim so legacy devices keep converging on the same document.
+                // Only an explicit local builtin selection (normal/list/email) overrides it.
+                val localSelected = formats.all["selected"] as? String
+                val localBuiltin = localSelected?.takeIf { it in builtins }
+                // applyDocument rewrites the local selection to the resolved builtin, so only
+                // treat it as an explicit local choice when it differs from that resolution.
+                val resolvedLocal = localSelected?.let { PostProcessingFormats.resolveBuiltIn(it).id }
+                put(k, if (localBuiltin != null && localBuiltin != resolvedLocal) localBuiltin else remoteValue)
+            } else if (k !in synchronizedPreferences) {
                 put(k, remoteValue)
             } else if (enumAllowlist != null && remoteValue !in enumAllowlist) {
                 val currentLocal = currentLocalBaseline(prefName, stored)
@@ -182,11 +192,18 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
             val previousSemantics = SyncVocabulary.entries(SyncVocabulary.render(previousEntries))
             putAll(if (localEntries == previousSemantics) previousEntries else localEntries)
         }
-        putAll(readFormats())
-        if (formats.contains("selected")) {
-            val selected = formats.all["selected"]
-            require(selected is String) { "Invalid local selected format" }
-            put("pref:selected_format", selected)
+        // A stale local custom payload is never re-emitted, but its depth bound is still
+        // enforced so a corrupted legacy install cannot silently poison the journal.
+        if (formats.contains("custom")) {
+            val raw = formats.all["custom"]
+            require(raw is String && raw.length <= SyncDocument.MAX_BYTES) { "Invalid local custom formats" }
+            BoundedSyncJson.check(raw)
+        }
+        // Legacy custom formats are never re-created locally; carry them forward verbatim
+        // from the last merged document so older devices keep validating the same journal.
+        for ((k, entry) in before.entries) {
+            val value = entry.value ?: continue
+            if (k.startsWith("format:")) put(k, value)
         }
         putAll(content.snapshot(before))
     }
@@ -239,7 +256,7 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         val enumAllowlist = knownEnumAllowlists[prefName]
         return when {
             enumAllowlist != null -> value in enumAllowlist || (allowForwardCompatPrefs && value.isNotEmpty())
-            key == "pref:selected_format" -> value in builtins || isFormatId(value)
+            key == "pref:selected_format" -> value in builtins || value == "cleanup" || value == "corrected" || isFormatId(value)
             else -> value == "true" || value == "false"
         }
     }
@@ -313,10 +330,11 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
             val engine = values["pref:formatting_engine"]
             if (engine != null && engine in SUPPORTED_FORMATTING_ENGINES) {
                 nextBaselines.remove("pref:formatting_engine")
-                val enabled = engine == "cloud"
-                if (preferences.all["formatting_engine"] != engine || preferences.all["cloud_cleanup_enabled"] != enabled) {
+                // Never resurrect the legacy cloud_cleanup_enabled flag: the engine string is
+                // the only synchronized form, and any stale legacy key is purged on apply.
+                if (preferences.all["formatting_engine"] != engine || preferences.contains("cloud_cleanup_enabled")) {
                     changed = true
-                    editor.putString("formatting_engine", engine).putBoolean("cloud_cleanup_enabled", enabled)
+                    editor.putString("formatting_engine", engine).remove("cloud_cleanup_enabled")
                 }
             } else if (engine == null) {
                 nextBaselines.remove("pref:formatting_engine")
@@ -345,28 +363,15 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         // retries disk durability without rewriting values or notifying listeners about a change.
         if (changed || preferencesAffected) check(editor.commit()) { "Synchronized dictation preferences were not saved" }
 
-        val formatEditor = formats.edit()
-        var formatsChanged = false
-        val desiredFormats = values.filterKeys { it.startsWith("format:") }
-        if (document.entries.keys.any { it.startsWith("format:") } && readFormats() != desiredFormats) {
-            val array = JSONArray()
-            desiredFormats.toSortedMap().forEach { (key, wire) ->
-                val (name, instructions) = decodeFormat(wire)
-                array.put(JSONObject().put("id", key.removePrefix("format:")).put("name", name).put("instructions", instructions))
-            }
-            formatEditor.putString("custom", array.toString())
-            formatsChanged = true
-        }
+        // Formats are no longer applied to local storage: legacy/custom entries stay in the
+        // journal via the preserved-baseline snapshot path, and PostProcessingFormats resolves
+        // every legacy selection (cleanup, corrected, custom UUID) silently to normal.
         if (document.entries.containsKey("pref:selected_format")) {
-            val requested = values["pref:selected_format"]
-            val selected = requested?.takeIf { it in builtins || "format:$it" in desiredFormats } ?: requested?.let { "cleanup" }
-            if (formats.all["selected"] != selected || selected == null && formats.contains("selected")) {
-                if (selected == null) formatEditor.remove("selected") else formatEditor.putString("selected", selected)
-                formatsChanged = true
+            val resolved = PostProcessingFormats.resolveBuiltIn(values["pref:selected_format"]).id
+            if (formats.all["selected"] != resolved) {
+                check(formats.edit().putString("selected", resolved).commit()) { "Synchronized selected format was not saved" }
             }
         }
-        val formatsAffected = document.entries.keys.any { it.startsWith("format:") || it == "pref:selected_format" }
-        if (formatsChanged || formatsAffected) check(formatEditor.commit()) { "Synchronized custom formats were not saved" }
         content.apply(document)
         return nextBaselines
     }
@@ -451,17 +456,22 @@ internal class PreferenceSyncStore(context: Context, accountId: String, recovery
         private val SUPPORTED_NUMBER_STYLES = NumberStyle.entries.map { it.name }.toSet()
         private val SUPPORTED_THEME_MODES = ThemeMode.entries.map { it.preferenceValue }.toSet()
         private val SUPPORTED_FORMATTING_ENGINES = setOf("off", "local", "cloud")
-        private val SUPPORTED_CLOUD_MODELS = CloudModelCatalog.all.map { it.preferenceValue }.toSet()
+        // Sync-compatibility allowlist only (hardcoded strings, no runtime model catalog):
+        // legacy accounts carry these values and must keep validating/merging.
+        private val LEGACY_CLOUD_MODELS = setOf(
+            "gpt-5-4-nano", "mistral-small-3-2", "gemini-3-1-flash-lite",
+            "deepseek-v4-flash-0731", "qwen3-5-flash-02-23",
+        )
         private val knownEnumAllowlists = mapOf(
             "dictation_language" to SUPPORTED_DICTATION_LANGUAGES,
             "number_style" to SUPPORTED_NUMBER_STYLES,
             "theme_mode" to SUPPORTED_THEME_MODES,
             "formatting_engine" to SUPPORTED_FORMATTING_ENGINES,
-            "cloud_cleanup_model" to SUPPORTED_CLOUD_MODELS,
+            "cloud_cleanup_model" to LEGACY_CLOUD_MODELS,
         )
         private val scalarKeys = booleanKeys + setOf("dictation_language", "number_style", "theme_mode", "cloud_cleanup_model")
         private val synchronizedPreferences = scalarKeys.map { "pref:$it" }.toSet() + setOf("pref:formatting_engine", "pref:selected_format")
-        private val builtins = setOf("cleanup", "corrected", "list", "email")
+        private val builtins = setOf("normal", "list", "email")
         private const val PRESERVED_BASELINES_KEY = "preserved_baselines"
     }
 }

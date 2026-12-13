@@ -4,21 +4,26 @@ import DictAICore
 @testable import DictAI
 
 @MainActor struct LibraryStoreTests {
-    @Test func syncedFormatSelectionIsHonoredWithCleanupFallbackWhenTheFormatIsGone() throws {
+    @Test func syncedFormatSelectionIsHonoredWithNormalFallbackForLegacyFormats() throws {
         let store = try LibraryStore(root: location())
         store.setPreference("selected_format", "email")
-        #expect(store.preference("selected_format", default: "cleanup") == "email")
+        #expect(store.preference("selected_format", default: "normal") == "email")
         #expect(store.document.values["pref:selected_format"] == "email")
-        #expect(try LibraryStore(root: store.root).preference("selected_format", default: "cleanup") == "email")
+        #expect(try LibraryStore(root: store.root).preference("selected_format", default: "normal") == "email")
 
+        // Legacy custom identifiers merge inbound but always resolve to Normal.
         let custom = "33333333-3333-4333-8333-333333333333"
+        store.error = nil
         store.setPreference("selected_format", custom)
-        #expect(store.preference("selected_format", default: "cleanup") == "cleanup")
+        #expect(store.error != nil)
+        #expect(store.preference("selected_format", default: "normal") == "email")
+        try store.commit(store.document.setting("pref:selected_format", value: custom, actor: store.actor))
         #expect(store.document.values["pref:selected_format"] == custom)
+        #expect(store.preference("selected_format", default: "normal") == "normal")
         try store.commit(store.document.setting("format:" + custom,
                                                  value: #"{"name":"Compte-rendu","instructions":"Décisions et actions."}"#,
                                                  actor: store.actor))
-        #expect(store.preference("selected_format", default: "cleanup") == custom)
+        #expect(store.preference("selected_format", default: "normal") == "normal")
     }
     @Test func retiredLocalSettingsCannotPreventLoadingExistingNotes() throws {
         let root = location()

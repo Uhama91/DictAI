@@ -28,20 +28,31 @@ struct PreferenceContractTests {
         let raw = #"{"version":1,"entries":{"pref:dictation_language":{"stamp":{"counter":1,"actor":"11111111-1111-4111-8111-111111111111"}}}}"#
         #expect(throws: (any Error).self) { try SyncDocument.decode(Data(raw.utf8)) }
     }
-    @Test func formattingEngineAcceptsOffLocalAndCloudOutboundWhileFutureEnginesStayInboundOnly() throws {
-        for value in ["off", "local", "cloud"] {
+    @Test func formattingEngineAcceptsOffAndLocalOutboundWhileLegacyCloudAndFutureEnginesStayInboundOnly() throws {
+        for value in ["off", "local"] {
             try PreferenceContract.validate(key: "pref:formatting_engine", value: value)
             try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: value)
         }
+        // Legacy cloud values merge inbound for forward compatibility but are never published again.
+        try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: "cloud")
+        try PreferenceContract.validateIncoming(key: "pref:cloud_cleanup_model", value: "gpt-5-4-nano")
+        #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:formatting_engine", value: "cloud") }
+        #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:cloud_cleanup_model", value: "gpt-5-4-nano") }
         #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:formatting_engine", value: "neural_v9") }
         try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: "neural_v9")
     }
-    @Test func selectedFormatAcceptsBuiltInsAndCustomIdentifiersOnly() throws {
-        for value in ["cleanup", "corrected", "list", "email"] {
+    @Test func selectedFormatAcceptsOnlyTheThreeLocalModesOutboundAndLegacyIdsInbound() throws {
+        for value in ["normal", "list", "email"] {
             try PreferenceContract.validate(key: "pref:selected_format", value: value)
+            try PreferenceContract.validateIncoming(key: "pref:selected_format", value: value)
         }
-        try PreferenceContract.validate(key: "pref:selected_format", value: "33333333-3333-4333-8333-333333333333")
+        // Legacy ids stay mergeable inbound (they resolve to Normal) but are no longer published.
+        for value in ["cleanup", "corrected", "33333333-3333-4333-8333-333333333333"] {
+            try PreferenceContract.validateIncoming(key: "pref:selected_format", value: value)
+            #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:selected_format", value: value) }
+        }
         #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:selected_format", value: "custom") }
+        #expect(throws: (any Error).self) { try PreferenceContract.validateIncoming(key: "pref:selected_format", value: "custom") }
         #expect(throws: (any Error).self) { try PreferenceContract.validate(key: "pref:selected_format", value: "") }
     }
 }

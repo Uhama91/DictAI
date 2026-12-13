@@ -146,10 +146,10 @@ import DictAICore
             }
         }
     }
-    @Test func cloudCorrectionSettingsAndReviewRenderInNativeViews() async throws {
+    @Test func localFormattingSettingsAndReviewRenderInNativeViews() async throws {
         _ = NSApplication.shared
         Theme.registerFonts()
-        let model = try AppModel(root: FileManager.default.temporaryDirectory.appendingPathComponent("dictai-cloud-render-" + UUID().uuidString))
+        let model = try AppModel(root: FileManager.default.temporaryDirectory.appendingPathComponent("dictai-local-render-" + UUID().uuidString))
         defer { model.closeOverlay() }
         for theme in ["light", "dark"] {
             model.library.setPreference("theme_mode", theme)
@@ -158,20 +158,20 @@ import DictAICore
             settings.appearance = NSAppearance(named: theme == "light" ? .aqua : .darkAqua)
             settings.frame = NSRect(x: 0, y: 0, width: 920, height: 1500)
             settings.layoutSubtreeIfNeeded()
-            try render(settings, name: "cloud-settings-\(theme)")
+            try render(settings, name: "local-settings-\(theme)")
         }
         model.edit("Je regarde l’application dans le navigateur. La dictée est terminée. Je peux passer à la suite.")
         model.showDraft()
         try await Task.sleep(for: .milliseconds(200))
         let editor = try #require(NSApp.windows.first { $0.isVisible && $0.title == "DictAI · Votre dictée" })
         editor.contentView?.layoutSubtreeIfNeeded()
-        try render(editor.contentView, name: "cloud-review")
+        try render(editor.contentView, name: "local-review")
         model.state = .cleaning
         model.showCompact()
         try await Task.sleep(for: .milliseconds(200))
         let compact = try #require(NSApp.windows.first { $0.isVisible && $0.title == "DictAI · Votre dictée" })
         compact.contentView?.layoutSubtreeIfNeeded()
-        try render(compact.contentView, name: "cloud-progress")
+        try render(compact.contentView, name: "local-progress")
     }
     @Test func missingAccessibilityRemainsVisibleWithARecoverableDraft() async throws {
         _ = NSApplication.shared

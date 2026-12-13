@@ -5,6 +5,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.TextView
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -39,7 +40,7 @@ class OverlayServiceGestureRobolectricTest {
         val formatPrefs = context.getSharedPreferences("dictai_formats", android.content.Context.MODE_PRIVATE)
         previousSelected = formatPrefs.getString("selected", null)
         previousCustom = formatPrefs.getString("custom", null)
-        formatPrefs.edit().clear().putString("selected", "cleanup").apply()
+        formatPrefs.edit().clear().putString("selected", "normal").apply()
         controller = Robolectric.buildService(OverlayService::class.java)
         service = controller.create().get()
         // onCreate may be prevented from starting an FGS by the host; showButton is idempotent
@@ -59,19 +60,45 @@ class OverlayServiceGestureRobolectricTest {
     }
 
     @Test
-    fun `upward swipe at rest never opens a formatting menu or changes saved data`() {
+    fun `upward swipe at rest opens the quick format menu without changing saved selection`() {
         val pill = field<FrameLayout>(service, "pill")
         val formats = context.getSharedPreferences("dictai_formats", android.content.Context.MODE_PRIVATE)
         formats.edit().putString("selected", "email").apply()
         val before = formats.all.toMap()
-        invoke(service, "setState", field<Any>(service, "state"))
+        val idle = Class.forName("com.kafkasl.phonewhisper.OverlayService\$State").enumConstants!!
+            .first { it.toString() == "IDLE" }
+        invoke(service, "setState", idle)
         assertTrue("The accessibility hint must only advertise available actions", !pill.contentDescription.toString().contains("formats"))
-        send(pill, MotionEvent.ACTION_DOWN, 20f, 20f)
-        send(pill, MotionEvent.ACTION_MOVE, 20f, -36f)
+        val params = field<WindowManager.LayoutParams>(service, "params")
+        pill.measure(
+            View.MeasureSpec.makeMeasureSpec(params.width, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(params.height, View.MeasureSpec.EXACTLY),
+        )
+        pill.layout(params.x, params.y, params.x + params.width, params.y + params.height)
+        // Robolectric's dispatchTouchEvent re-offsets raw coordinates by
+        // getLocationOnScreen(), which for this detached pill returns twice the window
+        // position; the resulting dy flips sign and the gesture reads as a downward pull.
+        // Invoke the pill's own touch listener directly (no hit-testing, no offset) with
+        // exact raw deltas, and keep the whole sequence free of looper idles so the
+        // 400 ms long-press cannot flip the gesture to DRAG mid-swipe.
+        val info = View::class.java.getDeclaredField("mListenerInfo").run { isAccessible = true; get(pill) }
+        val listener = info.javaClass.getDeclaredField("mOnTouchListener").run {
+            isAccessible = true; get(info) as View.OnTouchListener
+        }
+        fun rawSend(action: Int, x: Float, y: Float) {
+            val event = MotionEvent.obtain(0L, SystemClock.uptimeMillis(), action, x, y, 0)
+            try { listener.onTouch(pill, event) } finally { event.recycle() }
+        }
+        rawSend(MotionEvent.ACTION_DOWN, 20f, 40f)
+        rawSend(MotionEvent.ACTION_MOVE, 20f, -80f)
         assertTrue(field<Any?>(service, "floatingMenu") == null)
-        send(pill, MotionEvent.ACTION_MOVE, 20f, -100f)
-        send(pill, MotionEvent.ACTION_UP, 20f, -100f)
-        assertTrue(field<Any?>(service, "floatingMenu") == null)
+        rawSend(MotionEvent.ACTION_UP, 20f, -80f)
+        val menu = field<Any?>(service, "floatingMenu")
+        assertNotNull("An upward swipe at rest must open the quick format menu", menu)
+        val menuTexts = descendants(menu as View).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue(menuTexts.contains("Mode de dictée   ×"))
+        assertTrue(menuTexts.contains("Mes notes & historique"))
+        assertTrue(menuTexts.any { it.endsWith("Normal") })
         assertEquals(before, formats.all)
     }
 
@@ -81,15 +108,15 @@ class OverlayServiceGestureRobolectricTest {
         send(pill, MotionEvent.ACTION_DOWN, 20f, 20f)
         send(pill, MotionEvent.ACTION_MOVE, 20f, -36f)
         send(pill, MotionEvent.ACTION_CANCEL, 20f, -36f)
-        assertEquals("cleanup", PostProcessingFormats(context).selected().id)
+        assertEquals("normal", PostProcessingFormats(context).selected().id)
         assertTrue(field<Any?>(service, "floatingMenu") == null)
     }
 
     @Test
-    fun `fast upward swipe at rest has no formatting action`() {
+    fun `short upward swipe below the threshold has no formatting action`() {
         val pill = field<FrameLayout>(service, "pill")
         send(pill, MotionEvent.ACTION_DOWN, 20f, 20f)
-        send(pill, MotionEvent.ACTION_UP, 20f, -80f)
+        send(pill, MotionEvent.ACTION_UP, 20f, 0f)
         assertTrue(field<Any?>(service, "floatingMenu") == null)
     }
 
@@ -205,6 +232,9 @@ class OverlayServiceGestureRobolectricTest {
         assertEquals(roundTrip.y, pillAfter.y)
         assertEquals(finalAnchor, PersistencePrefs(context).loadAnchor(74, 44, screen.width, screen.height))
     }
+
+    private fun descendants(view: View): List<View> = listOf(view) + if (view is android.view.ViewGroup)
+        (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
 
     private fun send(view: View, action: Int, x: Float, y: Float) {
         val event = MotionEvent.obtain(

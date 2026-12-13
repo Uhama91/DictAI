@@ -66,9 +66,14 @@ struct MultiDeviceSyncForwardCompatibilityTests {
     }
 
     @Test func strictOutboundValidationAcceptsLocalEngineAndStillRejectsUnknownFutureEngines() throws {
-        for value in ["off", "local", "cloud"] {
+        for value in ["off", "local"] {
             try PreferenceContract.validate(key: "pref:formatting_engine", value: value)
             try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: value)
+        }
+        // Legacy cloud engine merges inbound only; it is never published again.
+        try PreferenceContract.validateIncoming(key: "pref:formatting_engine", value: "cloud")
+        #expect(throws: (any Error).self) {
+            try PreferenceContract.validate(key: "pref:formatting_engine", value: "cloud")
         }
         #expect(throws: (any Error).self) {
             try PreferenceContract.validate(key: "pref:formatting_engine", value: "neural_v9")
@@ -101,12 +106,14 @@ struct MultiDeviceSyncForwardCompatibilityTests {
             try PreferenceContract.validateIncoming(key: "pref:theme_mode", value: "")
         }
 
-        // Future enum values on known enum keys must be accepted inbound, rejected outbound
+        // Legacy cloud values and future enum values on known enum keys must be accepted inbound, rejected outbound
         for (key, value) in [
             ("pref:theme_mode", "high_contrast"),
             ("pref:dictation_language", "es"),
             ("pref:number_style", "ROMAN"),
             ("pref:cloud_cleanup_model", "lfm3-future-model"),
+            ("pref:cloud_cleanup_model", "gpt-5-4-nano"),
+            ("pref:formatting_engine", "cloud"),
             ("pref:formatting_engine", "neural_v9"),
         ] {
             try PreferenceContract.validateIncoming(key: key, value: value)

@@ -9,8 +9,6 @@ struct SettingsView: View {
     @ObservedObject var library: LibraryStore
     @ObservedObject var account: AccountController
     @ObservedObject var sync: SyncCoordinator
-    @State private var apiKey = ""
-    @State private var keyMessage = ""
     @State private var permissionsRevision = 0
     @State private var loginEnabled = SMAppService.mainApp.status == .enabled
     var body: some View {
@@ -63,33 +61,9 @@ struct SettingsView: View {
                     Text("Le micro et la reconnaissance sont demandés à la première dictée. L’accessibilité permet le raccourci global et l’insertion dans un autre logiciel.").font(.caption).foregroundStyle(Theme.muted)
                     Button("Vérifier à nouveau") { permissionsRevision += 1; model.shortcut.start() }.font(.caption)
                 }.id(permissionsRevision)
-                group("Traitement IA (Local & Cloud)", icon: "wand.and.stars") {
-                    Picker("Traitement automatique", selection: preference("formatting_engine", fallback: "off")) {
-                        Text("Désactivé").tag("off")
-                        Text("Local · LFM3 1.7B").tag("local")
-                        Text("Cloud · OpenRouter").tag("cloud")
-                    }
-                    Text("Local : le texte ne quitte jamais ce Mac et fonctionne aussi dans les champs sensibles. Cloud : le texte et le vocabulaire utile sont envoyés au modèle choisi. Désactivé : transcription locale, vocabulaire, nombres et nettoyage léger.").font(.caption).foregroundStyle(Theme.muted)
-                    Picker("Mise en forme", selection: preference("selected_format", fallback: "cleanup")) {
-                        ForEach(LocalFormattingMode.all(from: library.document)) { Text($0.name).tag($0.id) }
-                    }.disabled(engine == "off")
+                group("Mise en forme locale (LFM3 1.7B)", icon: "wand.and.stars") {
+                    Text("En mode Normal, la dictée va directement de la reconnaissance vocale locale et du vocabulaire au texte inséré, sans aucun modèle de langage. Le modèle LFM3 1.7B sert uniquement, 100 % sur ce Mac, à mettre en forme les modes Liste à puces et Mail choisis dans la pastille (une seule dictée à la fois, puis retour automatique en Normal).").font(.caption).foregroundStyle(Theme.muted)
                     LocalModelSettings(store: model.localModel)
-                    Text("Cloud · OpenRouter").font(.system(size: 12, weight: .semibold))
-                    Picker("Modèle cloud", selection: preference("cloud_cleanup_model", fallback: CleanupModel.default.id)) {
-                        ForEach(CleanupModel.all) { Text($0.name).tag($0.id) }
-                    }
-                    HStack {
-                        SecureField("Clé OpenRouter", text: $apiKey).textFieldStyle(.roundedBorder)
-                        Button("Enregistrer") {
-                            library.perform {
-                                let clean = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-                                try require(!clean.isEmpty, "Saisissez une clé OpenRouter.")
-                                try Keychain.write("openrouter-key", data: Data(clean.utf8)); apiKey = ""; keyMessage = "Clé enregistrée dans le Trousseau de ce Mac."
-                            }
-                        }.disabled(apiKey.isEmpty)
-                        Button("Retirer") { library.perform { try Keychain.write("openrouter-key", data: nil); keyMessage = "Clé retirée de ce Mac." } }
-                    }
-                    Text(keyMessage.isEmpty ? "La clé reste dans le Trousseau et n’est jamais synchronisée." : keyMessage).font(.caption).foregroundStyle(Theme.muted)
                 }
                 Text("DictAI pour macOS · Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "développement")\nLe modèle vocal local dépend des langues disponibles sur le Mac. Les modèles Android ne sont pas copiés sur cet appareil.")
                     .font(.system(size: 11)).foregroundStyle(Theme.muted).lineSpacing(5)
@@ -103,7 +77,6 @@ struct SettingsView: View {
         }.font(.system(size: 12)).padding(23).frame(maxWidth: .infinity, alignment: .leading).background(Theme.surface, in: RoundedRectangle(cornerRadius: 13))
     }
     private func preference(_ key: String, fallback: String) -> Binding<String> { Binding(get: { library.preference(key, default: fallback) }, set: { library.setPreference(key, $0) }) }
-    private var engine: String { library.preference("formatting_engine", default: "off") }
     private func boolean(_ key: String, fallback: Bool) -> Binding<Bool> { Binding(get: { library.preference(key, default: String(fallback)) == "true" }, set: { library.setPreference(key, String($0)) }) }
     private func permission(_ title: String, allowed: Bool, key: String) -> some View {
         HStack { Label(title + (allowed ? (title == "Reconnaissance vocale" ? " autorisée" : " autorisé") : " à autoriser"), systemImage: allowed ? "checkmark.circle.fill" : "circle"); Spacer(); Button("Réglages Système") { openPrivacy(key) } }

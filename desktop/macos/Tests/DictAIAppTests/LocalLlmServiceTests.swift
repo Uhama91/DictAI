@@ -19,7 +19,7 @@ import DictAICore
         let service = LocalLlmService(idleTimeout: 1)
         do {
             _ = try await service.format(transcript: "Bonjour", modelURL: URL(fileURLWithPath: "/nonexistent/LFM3.gguf"),
-                                         mode: .cleanup, language: "fr", vocabulary: [])
+                                         mode: .list, language: "fr", vocabulary: [])
             Issue.record("Un modèle absent a été accepté.")
         } catch {
             #expect(error.localizedDescription.contains("Modèle local absent"))
@@ -94,8 +94,8 @@ import DictAICore
         ]
         let service = makeService(state: state)
 
-        async let first = service.format(transcript: "premier texte", modelURL: fixture.modelURL, mode: .cleanup, language: "fr", vocabulary: [])
-        async let second = service.format(transcript: "second texte", modelURL: fixture.modelURL, mode: .cleanup, language: "fr", vocabulary: [])
+        async let first = service.format(transcript: "premier texte", modelURL: fixture.modelURL, mode: .list, language: "fr", vocabulary: [])
+        async let second = service.format(transcript: "second texte", modelURL: fixture.modelURL, mode: .list, language: "fr", vocabulary: [])
         let (out1, out2) = try await (first, second)
 
         #expect(Set([out1, out2]) == Set(["Premier texte.", "Second texte."]))
@@ -120,7 +120,7 @@ import DictAICore
         // 1. Dictation > 12_000 UTF-16 code units -> tooLong without spawning server
         let longText = String(repeating: "a", count: 12_001)
         do {
-            _ = try await service.format(transcript: longText, modelURL: fixture.modelURL, mode: .cleanup, language: "fr", vocabulary: [])
+            _ = try await service.format(transcript: longText, modelURL: fixture.modelURL, mode: .list, language: "fr", vocabulary: [])
             Issue.record("Une dictée trop longue a été acceptée.")
         } catch {
             #expect(error.localizedDescription.contains("trop longue"))
@@ -137,7 +137,7 @@ import DictAICore
 
         for _ in 0..<2 {
             do {
-                _ = try await service.format(transcript: "bonjour", modelURL: fixture.modelURL, mode: .cleanup, language: "fr", vocabulary: [])
+                _ = try await service.format(transcript: "bonjour", modelURL: fixture.modelURL, mode: .list, language: "fr", vocabulary: [])
                 Issue.record("Une réponse erreur/oversize a été acceptée.")
             } catch {
                 #expect(error.localizedDescription.contains("momentanément indisponible"))
@@ -145,7 +145,7 @@ import DictAICore
         }
 
         do {
-            _ = try await service.format(transcript: "bonjour", modelURL: fixture.modelURL, mode: .cleanup, language: "fr", vocabulary: [])
+            _ = try await service.format(transcript: "bonjour", modelURL: fixture.modelURL, mode: .list, language: "fr", vocabulary: [])
             Issue.record("Une fuite <think> a été acceptée.")
         } catch {
             #expect(error.localizedDescription.contains("inexploitable"))
@@ -161,7 +161,7 @@ import DictAICore
         crashState.healthFailuresBeforeReady = 100
         let crashService = makeService(state: crashState)
         do {
-            _ = try await crashService.format(transcript: "bonjour", modelURL: fixture.modelURL, mode: .cleanup, language: "fr", vocabulary: [])
+            _ = try await crashService.format(transcript: "bonjour", modelURL: fixture.modelURL, mode: .list, language: "fr", vocabulary: [])
             Issue.record("Un serveur arrêté au démarrage a été accepté.")
         } catch {
             #expect(error.localizedDescription.contains("arrêté au démarrage"))
@@ -210,7 +210,7 @@ import DictAICore
         let result = try await service.format(
             transcript: "texte prechauffe",
             modelURL: fixture.modelURL,
-            mode: .cleanup,
+            mode: .list,
             language: "fr",
             vocabulary: []
         )

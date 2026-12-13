@@ -303,7 +303,7 @@ import DictAICore
     }
     @Test func correctionWaitsUntilOptionFinishesTheResumedDictation() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "cloud")
+        #expect(rig.model.selectFormatMode(.list))
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("texte à corriger")
         rig.model.shortcut.onGesture?(.double)
@@ -321,8 +321,8 @@ import DictAICore
     }
     @Test func localEngineAlsoTriggersAutomaticCleanup() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "local")
-        #expect(rig.model.formattingEngine == "local")
+        #expect(rig.model.selectFormatMode(.list))
+        #expect(rig.model.activeFormatMode.id == "list")
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("texte local")
         rig.model.toggle(); rig.speech.onFinish?(nil)
@@ -480,7 +480,7 @@ import DictAICore
     }
     @Test func reviewAndCleanupKeepTheWorkspaceOpen() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "cloud")
+        #expect(rig.model.selectFormatMode(.list))
         rig.model.toggle(); await rig.settle()
         rig.model.showWorkspace(); rig.speech.onText?("Texte pour ma note")
         rig.model.reviewBeforeDelivery(); rig.speech.onFinish?(nil); await rig.settle()
@@ -515,7 +515,7 @@ import DictAICore
     }
     @Test func editingDuringCleanupRequiresReviewInsteadOfDeliveringStaleText() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "cloud")
+        #expect(rig.model.selectFormatMode(.list))
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("Première version")
         rig.model.toggle(); rig.speech.onFinish?(nil); await rig.settle()
@@ -527,7 +527,7 @@ import DictAICore
     }
     @Test func additionalOptionWhileCleanupRunsDoesNotStartAnotherCapture() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "cloud")
+        #expect(rig.model.selectFormatMode(.list))
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("Une seule dictée")
         rig.model.toggle(); rig.speech.onFinish?(nil); await rig.settle()
@@ -586,7 +586,7 @@ import DictAICore
     }
     @Test func automaticInsertionWaitsForCleanupAndAppliesVocabulary() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "cloud")
+        #expect(rig.model.selectFormatMode(.list))
         try rig.model.library.addVocabulary("dicta => DictAI")
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("bonjour dicta")
@@ -600,7 +600,7 @@ import DictAICore
     }
     @Test func cancellationWhileCleanupRunsNeverInsertsLateResult() async throws {
         let rig = try Rig()
-        rig.model.library.setPreference("formatting_engine", "cloud")
+        #expect(rig.model.selectFormatMode(.list))
         rig.model.toggle(); await rig.settle()
         rig.speech.onText?("Un brouillon")
         rig.model.toggle(); rig.speech.onFinish?(nil)
@@ -610,6 +610,63 @@ import DictAICore
         await rig.settle()
         #expect(rig.delivery.texts.isEmpty)
         #expect(rig.model.draft.text == "Un brouillon")
+        #expect(rig.model.activeFormatMode.id == "normal")
+    }
+    @Test func oneShotListModeResetsToNormalAfterSuccessfulFormatting() async throws {
+        let rig = try Rig()
+        #expect(rig.model.activeFormatMode.id == "normal")
+        #expect(rig.model.selectFormatMode(.normal))
+        #expect(rig.model.selectFormatMode(.list))
+        #expect(rig.model.activeFormatMode.id == "list")
+        rig.model.toggle(); await rig.settle()
+        rig.speech.onText?("lait pain oeufs")
+        rig.model.toggle(); rig.speech.onFinish?(nil); await rig.settle()
+        #expect(rig.model.activeFormatMode.id == "normal")
+        #expect(rig.cleaner.modes == ["list"])
+        #expect(rig.model.state == .cleaning)
+        rig.cleaner.resolve("• Lait\n• Pain\n• Œufs"); await rig.settle()
+        #expect(rig.delivery.texts == ["• Lait\n• Pain\n• Œufs "])
+        #expect(rig.model.activeFormatMode.id == "normal")
+    }
+    @Test func oneShotEmailModeResetsToNormalWhenFormattingFails() async throws {
+        let rig = try Rig()
+        #expect(rig.model.selectFormatMode(.email))
+        rig.model.toggle(); await rig.settle()
+        rig.speech.onText?("Bonjour, la réunion est décalée")
+        rig.model.toggle(); rig.speech.onFinish?(nil); await rig.settle()
+        #expect(rig.model.activeFormatMode.id == "normal")
+        #expect(rig.cleaner.modes == ["email"])
+        rig.cleaner.reject(); await rig.settle()
+        #expect(rig.delivery.texts.isEmpty)
+        #expect(rig.model.draft.text == "Bonjour, la réunion est décalée")
+        #expect(rig.model.state == .review && rig.panel.visible)
+        #expect(rig.model.activeFormatMode.id == "normal")
+    }
+    @Test func listAndEmailStayOnNormalWithActionableMessageWhenModelIsMissing() async throws {
+        let rig = try Rig()
+        rig.modelInstalled = false
+        #expect(!rig.model.selectFormatMode(.list))
+        #expect(rig.model.activeFormatMode.id == "normal")
+        #expect(rig.model.message == "Téléchargez LFM3 1.7B dans Réglages pour utiliser le mode Liste à puces.")
+        #expect(!rig.model.selectFormatMode(.email))
+        #expect(rig.model.message == "Téléchargez LFM3 1.7B dans Réglages pour utiliser le mode Mail.")
+        #expect(rig.warms == 0)
+        rig.model.toggle(); await rig.settle()
+        rig.speech.onText?("Sans le modèle local")
+        rig.model.toggle(); rig.speech.onFinish?(nil); await rig.settle()
+        #expect(rig.cleaner.inputs.isEmpty)
+        #expect(rig.delivery.texts == ["Sans le modèle local. "])
+    }
+    @Test func normalDictationNeverCallsTheCleaner() async throws {
+        let rig = try Rig()
+        #expect(rig.model.selectFormatMode(.list))
+        #expect(rig.model.selectFormatMode(.normal))
+        rig.model.toggle(); await rig.settle()
+        rig.speech.onText?("Dictée en mode normal")
+        rig.model.toggle(); rig.speech.onFinish?(nil); await rig.settle()
+        #expect(rig.cleaner.inputs.isEmpty)
+        #expect(rig.warms <= 1)
+        #expect(rig.delivery.texts == ["Dictée en mode normal. "])
     }
     @Test func failedInsertionKeepsEditableRecoverableText() async throws {
         let rig = try Rig(); rig.delivery.failure = true
@@ -639,16 +696,30 @@ import DictAICore
     }
 }
 
+/// Thread-safe counter for the `@Sendable` warm hook injected into AppModel.
+private final class WarmCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.lock(); defer { lock.unlock() }; return count }
+    func increment() { lock.lock(); count += 1; lock.unlock() }
+}
+
 @MainActor private final class Rig {
     let speech = ControlledSpeech()
     let delivery = RecordedDelivery()
     let panel = RecordedPanel()
     let cleaner = ControlledCleaner()
     let model: AppModel
+    let warmCounter = WarmCounter()
+    var modelInstalled = true
     init() throws {
         let panel = self.panel
-        model = try AppModel(root: FileManager.default.temporaryDirectory.appendingPathComponent("dictai-flow-" + UUID().uuidString), speech: speech, insertion: delivery, cleaner: cleaner, makeOverlay: { _ in panel })
+        let counter = warmCounter
+        model = try AppModel(root: FileManager.default.temporaryDirectory.appendingPathComponent("dictai-flow-" + UUID().uuidString), speech: speech, insertion: delivery, cleaner: cleaner,
+                             warmLocalLlm: { counter.increment() }, makeOverlay: { _ in panel })
+        model.localModelInstalledCheck = { [weak self] in self?.modelInstalled ?? false }
     }
+    var warms: Int { warmCounter.value }
     func settle() async { for _ in 0..<30 { await Task.yield() } }
 }
 @MainActor private final class ControlledSpeech: SpeechCapturing {
@@ -688,10 +759,13 @@ import DictAICore
 }
 @MainActor private final class ControlledCleaner: DictationCleaning {
     var inputs: [String] = []
+    var modes: [String] = []
     var completion: CheckedContinuation<String, Error>?
     func process(_ text: String, preferences: [String: String], vocabulary: [String]) async throws -> String {
         inputs.append(text)
+        modes.append(LocalFormattingMode.resolve(id: preferences["pref:selected_format"], in: preferences).id)
         return try await withCheckedThrowingContinuation { completion = $0 }
     }
     func resolve(_ text: String) { completion?.resume(returning: text); completion = nil }
+    func reject() { completion?.resume(throwing: DataError.invalid("Mise en forme locale indisponible — texte brut inséré")); completion = nil }
 }

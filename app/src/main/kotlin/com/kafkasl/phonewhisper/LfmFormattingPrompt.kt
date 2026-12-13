@@ -80,25 +80,12 @@ hex ::= [0-9a-fA-F]"""
         .replace("<transcript>", "< transcript>", ignoreCase = true)
 
     private fun modeInstructions(format: PostProcessingFormat): String = when (format.id) {
-        "cleanup" -> "Mode Mise en forme rapide : corrige uniquement la ponctuation, les majuscules, l'orthographe évidente et les hésitations orales (euh, heu, ben), sans restructurer les phrases."
-        "corrected" -> "Mode Texte corrigé : corrige l'orthographe, la grammaire et les répétitions involontaires, supprime les hésitations orales et structure les longs textes en paragraphes par idée sans résumer."
-        "list" -> "Mode Liste à puces : organise les éléments dictés en liste à puces commençant par « • » (une puce par élément distinct), sans inventer d'élément ni ajouter de titre."
-        "email" -> "Mode Mail : mets en forme en e-mail structuré (salutation, corps en paragraphes par idée, formule de politesse uniquement si présente dans la dictée), sans inventer de destinataire, d'expéditeur, d'objet ou de signature."
-        else -> {
-            val custom = sanitize(format.instructions).trim()
-            if (custom.isNotEmpty()) {
-                "Mode ${sanitize(format.name)} : $custom"
-            } else {
-                "Mode Mise en forme rapide : corrige uniquement la ponctuation, les majuscules, l'orthographe évidente et les hésitations orales."
-            }
-        }
+        "list" -> "Mode Liste à puces : organise les éléments dictés en liste à puces commençant par « • » (une puce par élément distinct), sans ajouter de titre. N'invente rien. Conserve fidèlement les faits, les noms propres, les chiffres et les négations présents dans la dictée."
+        "email" -> "Mode Mail : mets en forme en e-mail structuré (salutation si présente, corps en paragraphes par idée, formule de politesse uniquement si présente dans la dictée), sans inventer de destinataire, d'expéditeur, d'objet ni de signature."
+        else -> "Mode Normal : conserve le texte fidèlement, en corrigeant uniquement la ponctuation, les majuscules, l'orthographe évidente et les hésitations orales."
     }
 
     private fun oneShotExample(format: PostProcessingFormat): Pair<String, String> = when (format.id) {
-        "cleanup" -> "euh bonjour paul on se retrouve demain a 14 heures devant la gare" to
-            "Bonjour Paul, on se retrouve demain à 14 heures devant la gare."
-        "corrected" -> "euh donc pour le projet on doit d'abord valider le budget ensuite on lancera les tests lundi matin et il faudra aussi prévenir sophie" to
-            "Pour le projet, on doit d'abord valider le budget.\n\nEnsuite, on lancera les tests lundi matin et il faudra aussi prévenir Sophie."
         "list" -> "pour demain acheter du café vérifier la synchro mobile et appeler le garage avant 17 heures" to
             "• Acheter du café\n• Vérifier la synchro mobile\n• Appeler le garage avant 17 heures"
         "email" -> "bonjour claire je te confirme que la réunion est décalée à jeudi 15 heures merci bonne journée" to

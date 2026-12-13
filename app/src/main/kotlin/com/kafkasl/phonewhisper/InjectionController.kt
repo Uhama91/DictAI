@@ -6,7 +6,7 @@ import android.text.InputType
 interface InjectionController {
     fun inject(text: String): InjectionResult
 
-    /** A legacy or unavailable controller must conservatively suppress cloud cleanup. */
+    /** A legacy or unavailable controller conservatively reports an unknown target. */
     fun isActiveTargetSensitive(): Boolean = true
 }
 
@@ -178,14 +178,3 @@ object SensitiveInputPolicy {
     }
 }
 
-object CloudSensitiveTargetPolicy {
-    data class Snapshot(
-        val cloudAllowed: Boolean,
-        val suppressedForSensitiveTarget: Boolean,
-    )
-
-    fun snapshot(cloudRequested: Boolean, targetSensitive: Boolean): Snapshot = Snapshot(
-        cloudAllowed = cloudRequested && !targetSensitive,
-        suppressedForSensitiveTarget = cloudRequested && targetSensitive,
-    )
-}

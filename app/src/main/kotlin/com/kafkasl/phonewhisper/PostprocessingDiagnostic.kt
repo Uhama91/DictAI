@@ -6,8 +6,8 @@ import java.util.Locale
 
 /** One published operation, containing metadata only; never stores dictated text or vocabulary. */
 internal object PostprocessingDiagnostic {
-    enum class Requested { LOCAL, CLOUD, OFF }
-    enum class Applied { LOCAL_LLM, LOCAL_DIRECT, CLOUD, ORIGINAL }
+    enum class Requested { LOCAL, OFF }
+    enum class Applied { LOCAL_LLM, LOCAL_DIRECT, ORIGINAL }
 
     fun report(
         version: String,
@@ -21,7 +21,6 @@ internal object PostprocessingDiagnostic {
         stopToPublicationMs: Long?,
         finalText: String,
         injection: InjectionResult,
-        cloudSuppressed: Boolean,
         modelLoadMs: Long? = null,
         lightTextCleanup: Boolean = false,
         hesitationsRemoved: Int = 0,
@@ -29,12 +28,11 @@ internal object PostprocessingDiagnostic {
         append("DictAI — dernier post-traitement\n")
         append("Application : $version\n")
         append("Date : ${SimpleDateFormat("yyyy-MM-dd HH:mm:ss Z", Locale.ROOT).format(Date(timestampMs))}\n")
-        append("Format : ${when (formatId) { "list" -> "Liste"; "email" -> "Mail"; "cleanup" -> "Mise en forme rapide"; "corrected" -> "Texte corrigé"; else -> "Personnalisé" }}\n")
-        append("Moteur demandé : ${when (requested) { Requested.LOCAL -> "local"; Requested.CLOUD -> "cloud"; Requested.OFF -> "désactivé" }}\n")
+        append("Format : ${when (formatId) { "list" -> "Liste à puces"; "email" -> "Mail"; "normal" -> "Normal"; else -> "Normal" }}\n")
+        append("Moteur demandé : ${when (requested) { Requested.LOCAL -> "local"; Requested.OFF -> "désactivé" }}\n")
         append("Résultat : ${when (applied) {
             Applied.LOCAL_LLM -> "LLM local appliqué"
             Applied.LOCAL_DIRECT -> "traitement direct, sans appel LLM"
-            Applied.CLOUD -> "cloud appliqué"
             Applied.ORIGINAL -> when {
                 hesitationsRemoved > 0 -> "hésitations retirées localement, sans réécriture appliquée"
                 lightTextCleanup -> "traitement léger local"
@@ -63,8 +61,8 @@ internal object PostprocessingDiagnostic {
                 "backend_empty" -> "moteur sans résultat complet"
                 "backend_error", "error" -> "erreur du moteur"
                 "cancelled", "interrupted" -> "calcul interrompu"
-                else -> if (formatId == "cleanup" && local == null && applied == Applied.ORIGINAL)
-                    "mode Texte : aucun appel au LLM prévu"
+                else -> if (formatId == "normal" && local == null && applied == Applied.ORIGINAL)
+                    "mode Normal : aucun appel au LLM prévu"
                 else "traitement non exécuté ou indisponible"
             }}\n")
             if (local?.surfaceEditing == true) append("Corrections : fautes de forme et répétitions limitées autorisées.\n")
@@ -74,7 +72,6 @@ internal object PostprocessingDiagnostic {
                 append("Mots rétablis depuis la transcription : $it (aucun mot inventé)\n")
             }
         }
-        if (cloudSuppressed) append("Cloud désactivé pour ce champ sensible.\n")
         if (lightTextCleanup) append("Nettoyage léger du texte : règles locales, sans appel LLM.\n")
         if (hesitationsRemoved > 0) append("Hésitations retirées avant correction : $hesitationsRemoved · règles locales.\n")
         append("Post-traitement : $postprocessMs ms\n")
@@ -82,6 +79,6 @@ internal object PostprocessingDiagnostic {
         val lines = finalText.lines().filter { it.isNotBlank() }
         append("Lignes non vides : ${lines.size} ; puces : ${lines.count { it.trimStart().startsWith("• ") }}\n")
         append("Publication : ${when (injection) { InjectionResult.Inserted -> "inséré"; InjectionResult.Copied -> "copié"; InjectionResult.Failed -> "échec" }}\n")
-        append("Ce diagnostic ne contient ni dictée, ni vocabulaire, ni clé API.")
+        append("Ce diagnostic ne contient ni dictée, ni vocabulaire.")
     }
 }

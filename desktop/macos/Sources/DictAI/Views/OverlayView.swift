@@ -120,7 +120,7 @@ struct DictationContextRow: View {
     @ObservedObject var model: AppModel
     @ObservedObject var library: LibraryStore
     private var statusTitle: String {
-        if model.state == .cleaning { return model.formattingEngine == "local" ? "Traitement local…" : "Traitement cloud…" }
+        if model.state == .cleaning { return "Mise en forme locale…" }
         return model.state == .listening ? "À votre écoute" : model.state.title
     }
     var body: some View {
@@ -133,7 +133,7 @@ struct DictationContextRow: View {
                 .font(.system(size: 11)).foregroundStyle(Theme.muted).lineLimit(1)
             Spacer(minLength: 0)
             Text("·").foregroundStyle(Theme.muted)
-            DictationFormatMenu(library: library)
+            DictationFormatMenu(model: model)
         }
     }
 }
@@ -176,7 +176,7 @@ struct DictationActions: View {
                 ForEach(library.folders) { folder in Button(folder.name) { library.selectedFolder = folder.id; model.saveNote() } }
             } label: { Label("Classer", systemImage: "folder") }
                 .disabled(model.draft.text.isEmpty || model.busy || listening)
-            OverlayIconButton(model.formattingEngine == "local" ? "Mettre en forme avec le modèle local" : model.formattingEngine == "cloud" ? "Corriger avec OpenRouter" : "Corriger le texte", symbol: "wand.and.stars") { model.clean() }
+            OverlayIconButton("Mettre en forme avec le modèle local", symbol: "wand.and.stars") { if model.selectFormatMode(.list) { model.clean() } }
                 .disabled(model.busy || listening || model.draft.text.isEmpty)
             Spacer(minLength: 0)
             if listening {

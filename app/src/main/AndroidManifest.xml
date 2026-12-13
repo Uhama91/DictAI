@@ -69,11 +69,6 @@
             android:name=".LocalLlmSettingsActivity"
             android:exported="false"
             android:windowSoftInputMode="adjustResize" />
-        <activity
-            android:name=".PostProcessingFormatsActivity"
-            android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
-
         <activity android:name=".NoteCameraActivity" android:exported="false"
             android:theme="@style/Theme.NoteCamera"
             android:taskAffinity=""

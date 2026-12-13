@@ -34,6 +34,10 @@ enum DictationPresentation { case compact, editor, window }
     @Published private(set) var delivered = false
     @Published private(set) var destination: DictationDestination = .field
     @Published var startedAt = Date()
+    /// One-shot format for the current/next dictation; reset to `.normal` after every dictation.
+    @Published var activeFormatMode: LocalFormattingMode = .normal
+    /// Injectable installed-model probe (tests); `nil` reads `localModel.installed`.
+    var localModelInstalledCheck: (() -> Bool)?
     private var operation: Task<Void, Never>?
     private var revision = UUID()
     private var generation = UUID()
@@ -170,8 +174,8 @@ enum DictationPresentation { case compact, editor, window }
         draft.beginSegment(); persistDraft()
         message = destination == .field ? insertion.issue ?? "" : ""; level = 0; state = .preparing
         overlay.show(); panelVisible = true
-        // Warm `llama-server` while the user speaks so cleanup does not pay the model load.
-        if formattingEngine == "local" { warmLocalLlm() }
+        // Warm `llama-server` while the user speaks so Liste/Mail formatting does not pay the model load.
+        if activeFormatMode.id != "normal" { warmLocalLlm() }
         operation = Task {
             do {
                 try await speech.start(language: library.preference("dictation_language", default: "fr"), vocabulary: library.vocabulary.map(\.value))
@@ -221,9 +225,27 @@ enum DictationPresentation { case compact, editor, window }
     }
     func closeOverlay() {
         revision = UUID(); generation = UUID(); deliverWhenFinished = false; resumeAfterPause = false
+        activeFormatMode = .normal
         operation?.cancel(); speech.cancel(); level = 0
         state = draft.text.isEmpty ? .idle : .paused
         persistDraft(); overlay.hide(); panelVisible = false
+    }
+    /// Selects the one-shot format for the current/next dictation. Liste/Mail require the installed local model.
+    @discardableResult func selectFormatMode(_ mode: LocalFormattingMode) -> Bool {
+        if mode.id == "normal" {
+            activeFormatMode = .normal
+            return true
+        }
+        localModel.refresh()
+        let installed = localModelInstalledCheck?() ?? localModel.installed
+        guard installed else {
+            activeFormatMode = .normal
+            message = "Téléchargez LFM3 1.7B dans Réglages pour utiliser le mode \(mode.name)."
+            return false
+        }
+        activeFormatMode = mode
+        warmLocalLlm()
+        return true
     }
     private func persistDraft() {
         do { try library.saveDraft(draft) } catch { message = "Le brouillon n’a pas pu être enregistré : " + error.localizedDescription }
@@ -253,8 +275,12 @@ enum DictationPresentation { case compact, editor, window }
         guard !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             reveal("Aucune parole reconnue. Appuyez sur Option pour réessayer."); return
         }
-        if !draft.edited && ["local", "cloud"].contains(library.preference("formatting_engine", default: "off")) {
-            clean(deliverAfter: shouldDeliver)
+        if !draft.edited && activeFormatMode.id != "normal" {
+            // One-shot: capture the mode, reset to Normal immediately so success, failure or
+            // cancellation can never leak Liste/Mail into the next dictation.
+            let mode = activeFormatMode
+            activeFormatMode = .normal
+            clean(deliverAfter: shouldDeliver, using: mode)
         } else if shouldDeliver { completeDictation() }
         else { finalizeTypography(); revealEditor() }
     }
@@ -330,19 +356,19 @@ enum DictationPresentation { case compact, editor, window }
         }
     }
     private func finalizeTypography() {
-        // Only the LLM-free path applies local typography; local and cloud models own the final wording.
-        guard !draft.edited, !["local", "cloud"].contains(library.preference("formatting_engine", default: "off")) else { return }
+        // Only the LLM-free path applies local typography; Liste/Mail formatting owns the final wording.
+        guard !draft.edited else { return }
         draft.normalizeRecognition(DictationTypography.finalized(draft.text, language: library.preference("dictation_language", default: "fr"), protectedTerms: dictationTerms))
         persistDraft()
     }
-    var formattingEngine: String { library.preference("formatting_engine", default: "off") }
     private var dictationTerms: [String] {
         library.vocabulary.map { $0.value.components(separatedBy: "=>").last!.trimmingCharacters(in: .whitespaces) }
     }
-    func clean(deliverAfter: Bool = false) {
+    func clean(deliverAfter: Bool = false, using mode: LocalFormattingMode? = nil) {
         guard !draft.text.isEmpty, [.review, .paused].contains(state) else { return }
         let text = draft.text; let edit = revision; let epoch = generation; let scope = library.generation
-        let preferences = library.document.values; let vocabulary = library.vocabulary.map(\.value)
+        var preferences = library.document.values; let vocabulary = library.vocabulary.map(\.value)
+        if let mode { preferences["pref:selected_format"] = mode.id }
         state = .cleaning; message = ""
         operation = Task {
             var failure: String?

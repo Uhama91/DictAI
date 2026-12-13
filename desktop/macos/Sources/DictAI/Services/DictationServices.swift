@@ -37,8 +37,6 @@ extension OverlayPresenting {
 }
 
 struct LiveDictationCleaner: DictationCleaning {
-    var credential: () throws -> Data? = { try Keychain.read("openrouter-key") }
-    var session: URLSession?
     var modelURL: () -> URL? = { LocalModelLocation.installedURL() }
     var localFormat: (String, URL, LocalFormattingMode, String, [String]) async throws -> String = { text, model, mode, language, vocabulary in
         try await LocalLlmService.shared.format(transcript: text, modelURL: model, mode: mode, language: language, vocabulary: vocabulary)
@@ -46,14 +44,9 @@ struct LiveDictationCleaner: DictationCleaning {
     func process(_ text: String, preferences: [String: String], vocabulary: [String]) async throws -> String {
         let language = preferences["pref:dictation_language"] ?? "fr"
         let mode = LocalFormattingMode.resolve(id: preferences["pref:selected_format"], in: preferences)
-        if preferences["pref:formatting_engine"] == "local" {
-            // Never fall back to the cloud here: a sensitive field must not leave the Mac.
-            guard let model = modelURL() else { throw LocalLlmService.Failure.missingModel }
-            return try await localFormat(text, model, mode, language, vocabulary)
-        }
-        let data = try credential()
-        let key = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        let model = CleanupModel.all.first { $0.id == preferences["pref:cloud_cleanup_model"] } ?? CleanupModel.default
-        return try await CloudCleanup.process(text, model: model, language: language, vocabulary: vocabulary, key: key, mode: mode, session: session)
+        // Normal is ASR + vocabulary only: never call a language model, local or cloud.
+        if mode.id == "normal" { return text }
+        guard let model = modelURL() else { throw LocalLlmService.Failure.missingModel }
+        return try await localFormat(text, model, mode, language, vocabulary)
     }
 }

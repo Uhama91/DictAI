@@ -59,8 +59,8 @@ class OverlaySpeechCapitalizationRobolectricTest {
         }
         try {
             invoke(service, "showButton")
-            val options = construct("RecordingOptions", language, DictationAsrMode.STREAMING, false, false,
-                CloudModelCatalog.all.first(), NumberStyle.DIGITS, false)
+            val options = construct("RecordingOptions", language, DictationAsrMode.STREAMING,
+                NumberStyle.DIGITS, false, PostProcessingFormats.normal)
             val run = construct("ActiveDictationRun", session, options, DictationPurpose.MESSAGE,
                 DictationCancellationCoordinator())
             set(service, "activeRun", run)

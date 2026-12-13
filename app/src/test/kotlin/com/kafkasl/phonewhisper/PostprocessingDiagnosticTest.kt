@@ -5,9 +5,9 @@ import org.junit.Test
 
 class PostprocessingDiagnosticTest {
     @Test fun hesitationRemovalIsReportedEvenWhenModelTimesOutWithoutLoggingContent() {
-        val value = PostprocessingDiagnostic.report("test", 0, "corrected", PostprocessingDiagnostic.Requested.LOCAL,
+        val value = PostprocessingDiagnostic.report("test", 0, "email", PostprocessingDiagnostic.Requested.LOCAL,
             PostprocessingDiagnostic.Applied.ORIGINAL, LocalFinishDiagnostic("generated", "wait_timeout", true, 5000),
-            "litert-lm-gpu-mtp-thinking-off", 5000, 5200, "Grok et contenu privé.", InjectionResult.Inserted, false,
+            "litert-lm-gpu-mtp-thinking-off", 5000, 5200, "Grok et contenu privé.", InjectionResult.Inserted,
             hesitationsRemoved = 2)
         assertTrue(value.contains("hésitations retirées localement"))
         assertTrue(value.contains("Hésitations retirées avant correction : 2"))
@@ -26,8 +26,8 @@ class PostprocessingDiagnosticTest {
 
     @Test fun plainTextWithoutNativeCallIsExpectedRatherThanAnEngineFailure() {
         val value = report(local = null, applied = PostprocessingDiagnostic.Applied.ORIGINAL,
-            format = "cleanup", runtime = "litert-lm-gpu-mtp-thinking-off")
-        assertTrue(value.contains("mode Texte : aucun appel au LLM prévu"))
+            format = "normal", runtime = "litert-lm-gpu-mtp-thinking-off")
+        assertTrue(value.contains("mode Normal : aucun appel au LLM prévu"))
         assertTrue(value.contains("Appel natif pour ce résultat : non"))
         assertFalse(value.contains("traitement non exécuté ou indisponible"))
         val missingMail = report(local = null, applied = PostprocessingDiagnostic.Applied.ORIGINAL)
@@ -53,10 +53,9 @@ class PostprocessingDiagnosticTest {
         format: String = "email",
         text: String = "Contenu privé à ne pas enregistrer.",
         runtime: String = "arm64-dotprod-fp16",
-        suppressed: Boolean = false,
     ) = PostprocessingDiagnostic.report(
         "test", 0, format, requested, applied, local, runtime, 800, 900,
-        text, InjectionResult.Copied, suppressed,
+        text, InjectionResult.Copied,
     )
 
     @Test fun reportsAppliedSingleParagraphWithoutClaimingGoodGrouping() {
@@ -95,18 +94,17 @@ class PostprocessingDiagnosticTest {
     @Test fun personalFormatDictationAndUnexpectedRuntimeCannotEnterDiagnostic() {
         val value = report(format = "Nom personnel confidentiel", runtime = "secret-runtime",
             text = "• Mot privé\n• Clé secrète\n\nSignature privée")
-        assertTrue(value.contains("Format : Personnalisé"))
+        assertTrue(value.contains("Format : Normal"))
         assertTrue(value.contains("Lignes non vides : 3 ; puces : 2"))
         for (secret in listOf("Nom personnel", "secret-runtime", "Mot privé", "Clé secrète", "Signature privée"))
             assertFalse(value.contains(secret))
     }
 
-    @Test fun cloudAndOffDoNotClaimLocalInference() {
-        val cloud = report(null, PostprocessingDiagnostic.Applied.CLOUD, PostprocessingDiagnostic.Requested.CLOUD)
-        assertTrue(cloud.contains("cloud appliqué"))
-        assertFalse(cloud.contains("Appel natif"))
-        val suppressed = report(null, PostprocessingDiagnostic.Applied.ORIGINAL,
-            PostprocessingDiagnostic.Requested.CLOUD, suppressed = true)
-        assertTrue(suppressed.contains("Cloud désactivé pour ce champ sensible"))
+    @Test fun offDoesNotClaimLocalInference() {
+        val off = report(null, PostprocessingDiagnostic.Applied.ORIGINAL, PostprocessingDiagnostic.Requested.OFF)
+        assertTrue(off.contains("désactivé"))
+        assertFalse(off.contains("Appel natif"))
+        assertFalse(off.contains("cloud"))
+        assertFalse(off.contains("Cloud"))
     }
 }

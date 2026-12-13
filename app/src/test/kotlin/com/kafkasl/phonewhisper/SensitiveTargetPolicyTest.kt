@@ -20,15 +20,6 @@ class SensitiveTargetPolicyTest {
         assertFalse(SensitiveInputPolicy.isSensitive(false, InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_NORMAL))
     }
 
-    @Test fun `cloud target policy snapshots requested allowed and sensitive suppression states`() {
-        assertFalse(CloudSensitiveTargetPolicy.snapshot(cloudRequested = false, targetSensitive = true).cloudAllowed)
-        assertFalse(CloudSensitiveTargetPolicy.snapshot(cloudRequested = false, targetSensitive = true).suppressedForSensitiveTarget)
-        assertTrue(CloudSensitiveTargetPolicy.snapshot(cloudRequested = true, targetSensitive = false).cloudAllowed)
-        assertFalse(CloudSensitiveTargetPolicy.snapshot(cloudRequested = true, targetSensitive = false).suppressedForSensitiveTarget)
-        assertFalse(CloudSensitiveTargetPolicy.snapshot(cloudRequested = true, targetSensitive = true).cloudAllowed)
-        assertTrue(CloudSensitiveTargetPolicy.snapshot(cloudRequested = true, targetSensitive = true).suppressedForSensitiveTarget)
-    }
-
     @Test fun `legacy fake controllers default to sensitive without requiring a new override`() {
         val fake = object : InjectionController {
             override fun inject(text: String): InjectionResult = InjectionResult.Inserted

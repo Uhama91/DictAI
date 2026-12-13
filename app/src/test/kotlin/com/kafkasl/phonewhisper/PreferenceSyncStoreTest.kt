@@ -68,26 +68,33 @@ class PreferenceSyncStoreTest {
         for (secret in listOf("private", "secret", "btn_x", "onb_complete", "model_name")) assertFalse(exported.contains(secret))
     }
 
-    @Test fun vocabularyAndFormatsMergeThenDeletionsSurviveAnOlderRemoteDocument() {
+    @Test fun vocabularyMergesAndLegacyFormatsResolveToNormalWithoutBreakingSync() {
         prefs(phone).edit().putString("vocab_raw", "didi => Dydy").commit()
-        formats(phone).edit().putString("custom", JSONArray().put(JSONObject().put("id", formatId)
-            .put("name", "Compte rendu").put("instructions", "Conserver tous les faits.")).toString())
-            .putString("selected", formatId).commit()
+        formats(phone).edit().putString("selected", formatId).commit()
         val source = PreferenceSyncStore(phone, account)
         val initial = source.captureLocal()
         val target = PreferenceSyncStore(tablet, account)
         target.mergeRemote(listOf(initial))
         assertEquals("didi => Dydy", prefs(tablet).getString("vocab_raw", null))
-        assertEquals("Compte rendu", PostProcessingFormats(tablet).custom().single().name)
-        assertEquals(formatId, PostProcessingFormats(tablet).selected().id)
-        assertEquals(formatId, formats(tablet).getString("selected", null))
+        // Custom formats are no longer a local concept: the legacy selection resolves to Normal.
+        assertEquals("normal", PostProcessingFormats(tablet).selected().id)
         prefs(phone).edit().putString("vocab_raw", "").commit()
-        formats(phone).edit().putString("custom", "[]").putString("selected", "cleanup").commit()
+        formats(phone).edit().putString("selected", "cleanup").commit()
         target.mergeRemote(listOf(source.captureLocal(), initial))
         assertEquals("", prefs(tablet).getString("vocab_raw", ""))
-        assertTrue(PostProcessingFormats(tablet).custom().isEmpty())
-        assertEquals("cleanup", PostProcessingFormats(tablet).selected().id)
-        assertFalse(target.captureLocal().liveValues().containsKey("format:$formatId"))
+        assertEquals("normal", PostProcessingFormats(tablet).selected().id)
+    }
+
+    @Test fun legacyCustomFormatEntriesSurviveInTheJournalButAreNeverApplied() {
+        val legacy = remote(mapOf(
+            "format:$formatId" to "{\"name\":\"Compte rendu\",\"instructions\":\"Conserver tous les faits.\"}",
+            "pref:selected_format" to formatId,
+        ))
+        val target = PreferenceSyncStore(tablet, account)
+        target.mergeRemote(listOf(legacy))
+        assertEquals("normal", PostProcessingFormats(tablet).selected().id)
+        assertTrue(target.captureLocal().liveValues().containsKey("format:$formatId"))
+        assertEquals(formatId, target.captureLocal().liveValues()["pref:selected_format"])
     }
 
     @Test fun localChangesMadeAfterFetchRemainInTheMergedDocument() {
@@ -257,8 +264,7 @@ class PreferenceSyncStoreTest {
         val target = PreferenceSyncStore(tablet, account)
         target.mergeRemote(listOf(captured))
         assertEquals("local", prefs(tablet).getString("formatting_engine", null))
-        assertFalse(prefs(tablet).getBoolean("cloud_cleanup_enabled", true))
-        assertEquals("local", PersistencePrefs(tablet).formattingEngine)
+        assertFalse(prefs(tablet).contains("cloud_cleanup_enabled"))
     }
 
     private fun remote(values: Map<String, String>) = SyncDocument(emptyMap()).record(values, remoteActor)
