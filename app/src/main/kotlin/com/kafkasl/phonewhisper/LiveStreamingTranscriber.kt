@@ -325,8 +325,10 @@ class LiveStreamingTranscriber private constructor(
         }
 
         fun supports(modelName: String): Boolean =
-            MODEL_CATALOG.any { it.archive == modelName && it.runtimeType == RuntimeModelType.GGUF } ||
-                modelName.contains("sherpa-onnx-nemotron-3.5-asr-streaming", ignoreCase = true)
+            MODEL_CATALOG.any {
+                it.archive == modelName &&
+                    (it.runtimeType == RuntimeModelType.GGUF || it.runtimeType == RuntimeModelType.TINYASR)
+            } || modelName.contains("sherpa-onnx-nemotron-3.5-asr-streaming", ignoreCase = true)
 
         fun create(ctx: Context, modelName: String): LiveStreamingTranscriber? {
             if (!supports(modelName)) return null
@@ -340,6 +342,20 @@ class LiveStreamingTranscriber private constructor(
                     RuntimeModelType.GGUF -> LiveStreamingTranscriber(
                         TranscribeCppStreamingRecognizer(TranscribeCppNative.open(layout.model!!.absolutePath)),
                     )
+                    RuntimeModelType.TINYASR -> {
+                        val frModel = layout.tinyAsrFrModel
+                        val enModel = layout.tinyAsrEnModel
+                        val vad = layout.tinyAsrVad
+                        if (frModel == null || enModel == null || vad == null) return null
+                        LiveStreamingTranscriber(
+                            TinyAsrStreamingRecognizer(
+                                frModelPath = frModel.absolutePath,
+                                enModelPath = enModel.absolutePath,
+                                vadPath = vad.absolutePath,
+                                paraPath = layout.tinyAsrPara?.absolutePath,
+                            ),
+                        )
+                    }
                     RuntimeModelType.TRANSDUCER -> {
                         val config = detectConfig(layout) ?: return null
                         val recognizer = OnlineRecognizer(assetManager = null, config = config)
@@ -366,6 +382,16 @@ class LiveStreamingTranscriber private constructor(
 
         internal fun forTesting(native: TranscribeCppNative): LiveStreamingTranscriber =
             LiveStreamingTranscriber(TranscribeCppStreamingRecognizer(native))
+
+        internal fun forTestingTinyAsr(
+            frModelPath: String,
+            enModelPath: String,
+            vadPath: String,
+            paraPath: String?,
+            openNative: (asrPath: String, vadPath: String, paraPath: String?) -> TinyAsrNative,
+        ): LiveStreamingTranscriber = LiveStreamingTranscriber(
+            TinyAsrStreamingRecognizer(frModelPath, enModelPath, vadPath, paraPath, openNative),
+        )
 
         private fun detectConfig(layout: ValidatedModelLayout): OnlineRecognizerConfig? {
             if (layout.type != RuntimeModelType.TRANSDUCER) return null
@@ -497,3 +523,99 @@ private fun TranscribeCppNative.Text.asStreamingSnapshot() = LiveStreamingTransc
     committed = committed,
     tentative = tentative,
 )
+
+/**
+ * Bilingual tinyasr recognizer: one language archive stays resident at a time (RAM invariant),
+ * while the VAD/paragraph models are shared by both languages.
+ */
+private class TinyAsrStreamingRecognizer(
+    private val frModelPath: String,
+    private val enModelPath: String,
+    private val vadPath: String,
+    private val paraPath: String?,
+    private val openNative: (asrPath: String, vadPath: String, paraPath: String?) -> TinyAsrNative =
+        { asrPath, vadPath, paraPath -> TinyAsrNative.open(asrPath, vadPath, paraPath) },
+) : LiveStreamingTranscriber.StreamingRecognizer {
+    private val streamActive = AtomicBoolean(false)
+    private val lock = Any()
+    private var loadedLang: String? = null
+    private var loadedNative: TinyAsrNative? = null
+
+    override fun createStream(transcribeCppLanguage: String): LiveStreamingTranscriber.StreamingStream {
+        check(streamActive.compareAndSet(false, true)) { "A tinyasr stream is already active" }
+        val targetLang = if (transcribeCppLanguage.startsWith("en", ignoreCase = true)) "en" else "fr"
+        return try {
+            val native = loadedNativeFor(targetLang)
+            val session = native.openSession(language = targetLang, beam = 4, lowCpu = false)
+            TinyAsrStreamingStream(session) { streamActive.set(false) }
+        } catch (t: Throwable) {
+            streamActive.set(false)
+            throw t
+        }
+    }
+
+    /** Returns the resident model for [targetLang], closing the other one first when needed. */
+    private fun loadedNativeFor(targetLang: String): TinyAsrNative = synchronized(lock) {
+        val cached = loadedNative
+        if (loadedLang == targetLang && cached != null) return@synchronized cached
+
+        try {
+            cached?.close()
+        } finally {
+            loadedNative = null
+            loadedLang = null
+        }
+
+        val targetModelPath = if (targetLang == "en") enModelPath else frModelPath
+        openNative(targetModelPath, vadPath, paraPath).also { opened ->
+            loadedNative = opened
+            loadedLang = targetLang
+        }
+    }
+
+    override fun close() {
+        synchronized(lock) {
+            loadedNative?.close()
+            loadedNative = null
+            loadedLang = null
+        }
+    }
+}
+
+private class TinyAsrStreamingStream(
+    private val session: TinyAsrNative.Session,
+    private val onRelease: () -> Unit,
+) : LiveStreamingTranscriber.StreamingStream {
+    override val emitsSnapshotOnAccept: Boolean = true
+    override val finalSilenceSamples: Int = 0
+    private val reducer = TinyAsrEventReducer()
+    private var latest = LiveStreamingTranscriber.TextSnapshot("", "", "")
+    private var released = false
+
+    override fun setLanguage(language: String) = Unit // openSession() already fixed the language.
+
+    override fun acceptWaveform(samples: FloatArray, sampleRate: Int) {
+        if (samples.isEmpty()) return
+        latest = reducer.applyEventsJson(session.push(samples))
+    }
+
+    override fun isReady(): Boolean = false
+
+    override fun decode() = Unit
+
+    override fun snapshot(): LiveStreamingTranscriber.TextSnapshot = latest
+
+    override fun inputFinished() {
+        latest = reducer.applyEventsJson(session.finish())
+    }
+
+    override fun release() {
+        if (released) return
+        released = true
+        try {
+            session.close()
+        } finally {
+            onRelease()
+        }
+    }
+}
