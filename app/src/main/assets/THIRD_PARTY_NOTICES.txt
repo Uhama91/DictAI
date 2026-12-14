@@ -113,6 +113,15 @@ https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf
 Use of the downloaded model is subject to the license published at the
 repository URL above.
 
+DictAI LFM2.5 1.2B Réunion (optional specialist) GGUF model
+------------------------------------------------------------
+The GGUF model (dictai-lfm2.5-1.2b-meeting-q4_0.gguf) is never bundled in this APK. It is
+downloaded on demand by the user from Uhama/dictai-lfm2.5-1.2b-meeting-gguf:
+https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-meeting-gguf
+
+Use of the downloaded model is subject to the license published at the
+repository URL above.
+
 Scope
 -----
 This file records the bundled native components and downloaded models known to

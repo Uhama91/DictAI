@@ -16,6 +16,14 @@ public struct LocalLlmModelArtifact: Sendable, Equatable {
         sha256: "e671f12cb40e2dacb51e40df32ede4ac413770b0f08928dd583b3d5c481c7be8",
         downloadURL: URL(string: "https://huggingface.co/Uhama/dictai-lfm2.5-350m-gguf/resolve/3624c7ab0ad3b4226b206ea0cbc9066a64afa1bd/dictai-lfm2.5-350m-v5-q4_0.gguf")!
     )
+    /// Optional specialist `dictai-lfm2.5-1.2b-meeting-q4_0.gguf`, revision `4780b04d…`,
+    /// loaded only on demand for long meetings (never simultaneously with the 350M in RAM).
+    public static let meeting12b = LocalLlmModelArtifact(
+        fileName: "dictai-lfm2.5-1.2b-meeting-q4_0.gguf",
+        expectedSizeBytes: 695_755_424,
+        sha256: "edc06e0acd8d50469afec240ba24c0f3de8193b4e008913eb4fe6cd638e7e699",
+        downloadURL: URL(string: "https://huggingface.co/Uhama/dictai-lfm2.5-1.2b-meeting-gguf/resolve/4780b04d9fc537abb4cbbf71cf4018b632385f17/dictai-lfm2.5-1.2b-meeting-q4_0.gguf")!
+    )
 }
 
 /// The three on-device formats. `normal` is ASR + vocabulary only (zero LLM); `list` and `email` are formatted by the local DictAI LFM2.5 350M.

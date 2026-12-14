@@ -296,6 +296,10 @@ class OverlayService : Service() {
     private var notesView: NotesView = NotesView.Root
     private var pendingFolderChoiceNoteId: String? = null
     private var purpose = DictationPurpose.MESSAGE
+    @Volatile private var meetingModeActive = false
+    @Volatile private var activeMeetingSessionId: String? = null
+    private val meetingSessionStore by lazy { MeetingSessionStore(this) }
+    private val meetingEngine = MeetingStructuringEngine()
     private val noteInsertionGate = NoteInsertionGate()
     private var noteInsertionDialog: AlertDialog? = null
     private var noteInsertButton: TextView? = null
@@ -1150,6 +1154,15 @@ class OverlayService : Service() {
         if (run.cancellation.isCancelled) {
             return
         }
+        if (meetingModeActive && activeMeetingSessionId != null && !run.cancellation.isCancelled) {
+            val meetingText = localText ?: resolvedText ?: rawTranscriptText()
+            runCatching { DictationHistory(this).recordTranscript(r.text, meetingText, run.historyId) }
+            finalizeMeetingRecording(MeetingAssembler.splitParagraphs(meetingText))
+            main.post {
+                if (isCurrentRun(run) && !run.cancellation.isCancelled) completeRunOnMain(run)
+            }
+            return
+        }
         if (run.archiveAsNote) {
             main.post {
                 if (!isCurrentRun(run) || run.cancellation.isCancelled || localEngineLifecycle.isDestroyed()) return@post
@@ -1704,8 +1717,64 @@ class OverlayService : Service() {
                 } finally { updatingLiveText = false }
             }
             persistDraft(display)
+            checkpointMeetingParagraphs(committed)
             setLivePreviewVisible(true)
             scrollTranscriptToEnd(run)
+        }
+    }
+
+    private fun checkpointMeetingParagraphs(committed: String) {
+        if (!meetingModeActive) return
+        val sessionId = activeMeetingSessionId ?: return
+        val paragraphs = MeetingAssembler.splitParagraphs(committed)
+        if (paragraphs.isEmpty()) return
+        thread(name = "dictai-meeting-checkpoint") {
+            runCatching {
+                meetingSessionStore.saveParagraphs(sessionId, paragraphs)
+                val checkpoint = meetingSessionStore.current(sessionId)
+                if (checkpoint != null &&
+                    checkpoint.paragraphs.size - checkpoint.lastSegmentedParagraph >= MeetingStructuringEngine.WINDOW_SIZE
+                ) {
+                    meetingEngine.segmentPendingWindowsAsync(this, meetingSessionStore, sessionId)
+                }
+            }
+        }
+    }
+
+    private fun finalizeRecoveredMeeting(checkpoint: MeetingCheckpoint) {
+        dismissFloatingMenu()
+        toast("Finalisation de la réunion récupérée…")
+        thread(name = "dictai-meeting-finalize-recovered") {
+            val result = runCatching {
+                meetingEngine.finalizeMeeting(this, meetingSessionStore, checkpoint.sessionId, checkpoint.paragraphs)
+            }.getOrNull()
+            main.post {
+                if (result != null) {
+                    meetingModeActive = false
+                    activeMeetingSessionId = null
+                    toast("Réunion structurée enregistrée dans Réunions")
+                    synchronizedData.invoke()
+                } else {
+                    toast("Finalisation impossible pour le moment")
+                }
+            }
+        }
+    }
+
+    private fun finalizeMeetingRecording(finalParagraphs: List<String>) {
+        val sessionId = activeMeetingSessionId ?: return
+        thread(name = "dictai-meeting-finalize") {
+            val result = runCatching {
+                meetingEngine.finalizeMeeting(this, meetingSessionStore, sessionId, finalParagraphs)
+            }.getOrNull()
+            main.post {
+                meetingModeActive = false
+                activeMeetingSessionId = null
+                if (result != null) {
+                    toast("Réunion structurée enregistrée dans Réunions")
+                    synchronizedData.invoke()
+                }
+            }
         }
     }
 
@@ -4565,12 +4634,31 @@ class OverlayService : Service() {
                 }
             }, subtitle = subtitle)
         }
-        val entries = listOf(
+        val recovered = runCatching { meetingSessionStore.loadActiveDraft() }.getOrNull()
+        val meetingEntry = MenuEntry("Réunion longue (structurée)", {
+            meetingModeActive = true
+            purpose = DictationPurpose.NOTE
+            draftStore.purpose = purpose
+            val sessionId = recovered?.sessionId ?: java.util.UUID.randomUUID().toString()
+            activeMeetingSessionId = sessionId
+            runCatching { meetingSessionStore.startOrResume(sessionId) }
+            dismissFloatingMenu()
+            toast("Réunion longue activée — prochain enregistrement dans Réunions")
+            if (state == State.IDLE || state == State.MIC_UNARMED) startRec()
+        }, subtitle = "Checkpoints auto · dossier Réunions")
+        val recoveredEntry = recovered?.let { draft ->
+            MenuEntry("Finaliser la réunion récupérée (${draft.paragraphs.size} §)", {
+                finalizeRecoveredMeeting(draft)
+            }, subtitle = "Checkpoint restauré · dossier Réunions")
+        }
+        val entries = mutableListOf(
             entry(PostProcessingFormats.normal, "TinyASR + vocabulaire · instantané"),
             entry(PostProcessingFormats.list, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
             entry(PostProcessingFormats.email, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
-            MenuEntry("Mes notes & historique", { showNotesOverlay(NotesView.Root) }, subtitle = "Notes, dossiers et historique"),
+            meetingEntry,
         )
+        recoveredEntry?.let { entries += it }
+        entries += MenuEntry("Mes notes & historique", { showNotesOverlay(NotesView.Root) }, subtitle = "Notes, dossiers et historique")
         showFloatingMenu("Mode de dictée", entries)
     }
 

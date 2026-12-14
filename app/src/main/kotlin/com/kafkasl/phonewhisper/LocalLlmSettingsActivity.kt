@@ -29,12 +29,21 @@ class LocalLlmSettingsActivity : AppCompatActivity() {
     private lateinit var primaryButton: MaterialButton
     private lateinit var deleteButton: MaterialButton
 
+    private lateinit var meetingStore: MeetingModelStore
+    private lateinit var meetingStatusView: TextView
+    private lateinit var meetingProgressView: LinearProgressIndicator
+    private lateinit var meetingPrimaryButton: MaterialButton
+    private lateinit var meetingDeleteButton: MaterialButton
+
     private var activeDownload = false
     private var cancellation: LfmDownloadCancellation? = null
+    private var meetingActiveDownload = false
+    private var meetingCancellation: LfmDownloadCancellation? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         store = LfmModelStore(this)
+        meetingStore = MeetingModelStore(this)
 
         val padH = dp(20)
         val padTop = dp(14)
@@ -151,6 +160,88 @@ class LocalLlmSettingsActivity : AppCompatActivity() {
 
         root.addView(card)
 
+        val meetingCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(20).toFloat()
+                setColor(palette.surface)
+                setStroke(dp(1), palette.stroke)
+            }
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, LP_WRAP).apply {
+                topMargin = dp(16)
+            }
+        }
+
+        meetingCard.addView(TextView(this).apply {
+            text = MeetingModelStore.MODEL_TITLE
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(palette.ink)
+        })
+
+        meetingCard.addView(TextView(this).apply {
+            text = "~696 Mo (${LfmModelStore.formatBytes(MeetingModelStore.EXPECTED_SIZE_BYTES)}) · optionnel · 100 % hors-ligne"
+            textSize = 14f
+            setTextColor(palette.inkMuted)
+            setPadding(0, dp(4), 0, dp(4))
+        })
+
+        meetingCard.addView(TextView(this).apply {
+            text = "Chargé uniquement à la demande pour les longues réunions, jamais en même temps que le 350M en RAM. Sans ce modèle, le 350M ci-dessus sert de repli léger pour structurer vos réunions."
+            textSize = 14f
+            setTextColor(palette.inkMuted)
+            setPadding(0, 0, 0, dp(12))
+        })
+
+        meetingStatusView = TextView(this).apply {
+            textSize = 15f
+            setTextColor(palette.ink)
+            setPadding(0, 0, 0, dp(10))
+        }
+        meetingCard.addView(meetingStatusView)
+
+        meetingProgressView = LinearProgressIndicator(this).apply {
+            visibility = View.GONE
+            isIndeterminate = false
+            max = 100
+            setIndicatorColor(palette.green)
+            trackColor = palette.raised
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, dp(4)).apply {
+                bottomMargin = dp(14)
+            }
+        }
+        meetingCard.addView(meetingProgressView)
+
+        meetingPrimaryButton = MaterialButton(this).apply {
+            isAllCaps = false
+            minHeight = dp(48)
+            backgroundTintList = ColorStateList.valueOf(palette.green)
+            setTextColor(palette.onGreen)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, LP_WRAP).apply {
+                bottomMargin = dp(8)
+            }
+            setOnClickListener { onMeetingPrimaryClick() }
+        }
+        meetingCard.addView(meetingPrimaryButton)
+
+        meetingDeleteButton = MaterialButton(this).apply {
+            text = "Supprimer le modèle"
+            isAllCaps = false
+            minHeight = dp(48)
+            backgroundTintList = ColorStateList.valueOf(palette.raised)
+            setTextColor(palette.errorText)
+            strokeColor = ColorStateList.valueOf(palette.stroke)
+            strokeWidth = dp(1)
+            layoutParams = LinearLayout.LayoutParams(LP_MATCH, LP_WRAP)
+            setOnClickListener { onMeetingDeleteClick() }
+        }
+        meetingCard.addView(meetingDeleteButton)
+
+        root.addView(meetingCard)
+
         val scroll = ScrollView(this).apply {
             setBackgroundColor(palette.bg)
             isFillViewport = true
@@ -163,11 +254,14 @@ class LocalLlmSettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         if (!activeDownload) refreshIdleState()
+        if (!meetingActiveDownload) refreshMeetingIdleState()
     }
 
     override fun onDestroy() {
         cancellation?.cancel()
         cancellation = null
+        meetingCancellation?.cancel()
+        meetingCancellation = null
         super.onDestroy()
     }
 
@@ -282,6 +376,120 @@ class LocalLlmSettingsActivity : AppCompatActivity() {
                 primaryButton.visibility = View.VISIBLE
                 primaryButton.text = "Télécharger"
                 deleteButton.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun onMeetingPrimaryClick() {
+        if (meetingActiveDownload) {
+            meetingCancellation?.cancel()
+            return
+        }
+        startMeetingDownload()
+    }
+
+    private fun onMeetingDeleteClick() {
+        if (meetingActiveDownload) return
+        val deleted = meetingStore.deleteInstalled()
+        if (deleted) {
+            toast("Modèle Réunion supprimé")
+        } else {
+            toast("Suppression impossible pour le moment")
+        }
+        refreshMeetingIdleState()
+    }
+
+    private fun startMeetingDownload() {
+        meetingActiveDownload = true
+        val token = LfmDownloadCancellation()
+        meetingCancellation = token
+        meetingProgressView.visibility = View.VISIBLE
+        meetingProgressView.isIndeterminate = false
+        meetingProgressView.progress = 0
+        meetingPrimaryButton.text = "Mettre en pause"
+        meetingDeleteButton.visibility = View.GONE
+        meetingStatusView.text = "Préparation du téléchargement…"
+
+        thread(name = "dictai-meeting-download") {
+            meetingStore.download(token) { state ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    applyMeetingInstallState(state)
+                }
+            }
+        }
+    }
+
+    private fun applyMeetingInstallState(state: LfmInstallState) {
+        when (state) {
+            is LfmInstallState.Downloading -> {
+                val percent = ((100L * state.bytes) / state.total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                meetingProgressView.visibility = View.VISIBLE
+                meetingProgressView.isIndeterminate = false
+                meetingProgressView.progress = percent
+                meetingStatusView.setTextColor(palette.ink)
+                meetingStatusView.text = "Téléchargement $percent % · ${LfmModelStore.formatBytes(state.bytes)} / ${LfmModelStore.formatBytes(state.total)}"
+                meetingPrimaryButton.visibility = View.VISIBLE
+                meetingPrimaryButton.text = "Mettre en pause"
+                meetingDeleteButton.visibility = View.GONE
+            }
+            is LfmInstallState.Verifying -> {
+                val percent = ((100L * state.bytes) / state.total.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+                meetingProgressView.visibility = View.VISIBLE
+                meetingProgressView.isIndeterminate = false
+                meetingProgressView.progress = percent
+                meetingStatusView.setTextColor(palette.ink)
+                meetingStatusView.text = "Vérification SHA-256… $percent %"
+                meetingPrimaryButton.visibility = View.VISIBLE
+                meetingPrimaryButton.text = "Mettre en pause"
+                meetingDeleteButton.visibility = View.GONE
+            }
+            is LfmInstallState.Installed -> {
+                meetingActiveDownload = false
+                meetingCancellation = null
+                refreshMeetingIdleState()
+                toast("DictAI LFM2.5 1.2B Réunion installé")
+            }
+            LfmInstallState.Paused -> {
+                meetingActiveDownload = false
+                meetingCancellation = null
+                refreshMeetingIdleState()
+            }
+            is LfmInstallState.Error -> {
+                meetingActiveDownload = false
+                meetingCancellation = null
+                meetingProgressView.visibility = View.GONE
+                meetingStatusView.setTextColor(palette.errorText)
+                meetingStatusView.text = state.message
+                meetingPrimaryButton.visibility = View.VISIBLE
+                meetingPrimaryButton.text = if (meetingStore.partialSizeBytes() > 0L) "Reprendre" else "Télécharger"
+                meetingDeleteButton.visibility = if (meetingStore.partialSizeBytes() > 0L) View.VISIBLE else View.GONE
+            }
+        }
+    }
+
+    private fun refreshMeetingIdleState() {
+        val installed = meetingStore.installedModel() != null
+        val partial = meetingStore.partialSizeBytes()
+        meetingProgressView.visibility = View.GONE
+        meetingStatusView.setTextColor(palette.ink)
+        when {
+            installed -> {
+                meetingStatusView.text = "Installé · prêt hors-ligne"
+                meetingPrimaryButton.visibility = View.GONE
+                meetingDeleteButton.visibility = View.VISIBLE
+            }
+            partial > 0L -> {
+                meetingStatusView.text = "En pause · ${LfmModelStore.formatBytes(partial)} / ${LfmModelStore.formatBytes(MeetingModelStore.EXPECTED_SIZE_BYTES)}"
+                meetingPrimaryButton.visibility = View.VISIBLE
+                meetingPrimaryButton.text = "Reprendre"
+                meetingDeleteButton.visibility = View.VISIBLE
+            }
+            else -> {
+                meetingStatusView.text = "Non installé"
+                meetingPrimaryButton.visibility = View.VISIBLE
+                meetingPrimaryButton.text = "Télécharger"
+                meetingDeleteButton.visibility = View.GONE
             }
         }
     }

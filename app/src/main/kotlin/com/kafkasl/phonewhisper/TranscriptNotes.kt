@@ -111,6 +111,15 @@ internal class TranscriptNotes(
         return folder
     }
 
+    /** Returns the existing folder matching [name] case-insensitively, or creates it. */
+    fun ensureFolder(name: String): NoteFolder {
+        val normalized = normalizeName(name) ?: throw IllegalArgumentException("Nom de dossier invalide")
+        cachedFolders.values.firstOrNull { it.name.equals(normalized, ignoreCase = true) }?.let { return it }
+        return createFolder(normalized)
+            ?: cachedFolders.values.firstOrNull { it.name.equals(normalized, ignoreCase = true) }
+            ?: throw IllegalStateException("Impossible de créer le dossier $normalized")
+    }
+
     fun renameFolder(id: String, name: String): NoteFolder? {
         val old = cachedFolders[id] ?: return null
         val normalized = normalizeName(name) ?: return null
