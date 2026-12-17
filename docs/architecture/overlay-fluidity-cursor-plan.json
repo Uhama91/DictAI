@@ -1,0 +1,187 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "DictAI — Architecture TO-BE de l’overlay fluide",
+    "locale": "fr",
+    "output": "docs/architecture/overlay-fluidity-cursor-plan.html",
+    "quality_profile": "showcase"
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "user",
+      "type": "external",
+      "label": "Utilisateur",
+      "sublabel": "parole et gestes",
+      "explanation": "Déclencheur externe : parole reconnue par TinyASR, puis tap court, scroll vertical ou clic sur la pastille."
+    },
+    {
+      "id": "tinyasr",
+      "type": "backend",
+      "label": "TinyASR",
+      "sublabel": "worker de transcription",
+      "explanation": "Émet les fragments committed et tentative. Son worker passe en priorité THREAD_PRIORITY_BACKGROUND afin de préserver le thread UI et RenderThread."
+    },
+    {
+      "id": "overlay_ui",
+      "type": "frontend",
+      "label": "Overlay UI",
+      "sublabel": "Editor · TailFollower · Service",
+      "explanation": "Responsabilité unique : orchestrer l’overlay sans I/O lourd ni calcul lourd sur le thread UI. Entrées : gestes utilisateur, parole TinyASR et résultats des composants dédiés. Sortie : aperçu fluide, suivi du viewport et retour immédiat. OverlayTranscriptEditor applique gesture-first ; TranscriptTailFollower vise la zone active en smoothScrollTo après 3 s ; OverlayService câble les cinq boîtes et garantit les flushNow critiques."
+    },
+    {
+      "id": "live_preview",
+      "type": "backend",
+      "label": "LivePreviewPipeline + priorité ASR",
+      "sublabel": "coalescence ~100 ms hors UI",
+      "explanation": "Responsabilité unique : coalescer les snapshots live et produire le texte prêt à afficher hors thread UI. Entrées : submit(committed, tentative), snapshots successifs et cache vocabulaire. Sortie : dernier texte après environ 100 ms, publié sur le dispatcher UI. cancel() et close() bloquent toute publication tardive ; le worker TinyASR est priorisé en arrière-plan."
+    },
+    {
+      "id": "editable_transcript",
+      "type": "backend",
+      "label": "EditableTranscript",
+      "sublabel": "texte affiché et ancre curseur",
+      "explanation": "Responsabilité unique : maintenir le texte affiché et insérer les segments dictés à l’ancre du curseur. Entrées : continuation ASR, setInsertionAnchor(rawOffset), edit(text, caretOffset), moveAnchorToEnd(). Sortie : UpdateResult(text, caretOffset). Les segments déjà reconnus sont figés ; before/after, protectedWords, espacements et capitalisation préservent le texte existant ; resolveFinal réutilise la même logique d’ancrage."
+    },
+    {
+      "id": "async_persister",
+      "type": "backend",
+      "label": "AsyncDraftPersister",
+      "sublabel": "debounce 400 ms sur I/O dédié",
+      "explanation": "Responsabilité unique : différer la persistance du brouillon hors thread UI. Entrées : schedule(payload), flushNow(payload?), cancelPending(). Sortie : dernière version persistée sur disque ou SharedPreferences après 400 ms. flushNow est synchrone et garanti à la pause, à l’arrêt, à l’annulation, avant capture d’image et à la destruction ; cancelPending empêche toute écriture fantôme après effacement."
+    },
+    {
+      "id": "navigation_loader",
+      "type": "backend",
+      "label": "OverlayNavigationLoader",
+      "sublabel": "chargement async anti-obsolescence",
+      "explanation": "Responsabilité unique : charger hors UI les snapshots de navigation de la pastille et rejeter les réponses périmées. Entrées : loadNotes(view), loadQuickFormat(), cancel(). Sortie : NotesMenuSnapshot ou QuickFormatSnapshot uniquement si la génération est toujours la plus récente. Dossiers et compteurs sont lus en une seule passe, sans N+1 ; le statut LFM et le brouillon réunion sont également hors thread UI."
+    },
+    {
+      "id": "local_store",
+      "type": "database",
+      "label": "Stockage local DictAI",
+      "sublabel": "brouillon, notes, dossiers, préférences",
+      "explanation": "Support persistant des écritures différées et des snapshots de navigation. Le pipeline et l’interface ne lisent plus ce support directement depuis leurs handlers UI."
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Application Android DictAI",
+      "wraps": [
+        "tinyasr",
+        "overlay_ui",
+        "live_preview",
+        "editable_transcript",
+        "async_persister",
+        "navigation_loader",
+        "local_store"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "user-trigger",
+      "from": "user",
+      "to": "overlay_ui",
+      "label": "parole · tap · scroll · clic pastille",
+      "variant": "emphasis"
+    },
+    {
+      "id": "asr-emission",
+      "from": "tinyasr",
+      "to": "live_preview",
+      "label": "committed + tentative"
+    },
+    {
+      "id": "preview-submit",
+      "from": "overlay_ui",
+      "to": "live_preview",
+      "label": "submit(snapshot) · cancel()"
+    },
+    {
+      "id": "anchor-update",
+      "from": "live_preview",
+      "to": "editable_transcript",
+      "label": "UpdateResult(text, caretOffset)",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ui-render",
+      "from": "editable_transcript",
+      "to": "overlay_ui",
+      "label": "texte + caretOffset",
+      "variant": "default"
+    },
+    {
+      "id": "draft-schedule",
+      "from": "overlay_ui",
+      "to": "async_persister",
+      "label": "schedule(payload) / flushNow()"
+    },
+    {
+      "id": "draft-write",
+      "from": "async_persister",
+      "to": "local_store",
+      "label": "écriture différée / garantie critique",
+      "variant": "dashed"
+    },
+    {
+      "id": "navigation-request",
+      "from": "overlay_ui",
+      "to": "navigation_loader",
+      "label": "loadNotes / loadQuickFormat"
+    },
+    {
+      "id": "navigation-read",
+      "from": "navigation_loader",
+      "to": "local_store",
+      "label": "snapshot en 1 passe"
+    },
+    {
+      "id": "navigation-result",
+      "from": "navigation_loader",
+      "to": "overlay_ui",
+      "label": "snapshot si génération courante",
+      "variant": "default"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Vue Architecture — cinq boîtes",
+      "items": [
+        "EditableTranscript garde la vérité du texte et de l’ancre du curseur.",
+        "LivePreviewPipeline coalesce et calcule hors UI ; TinyASR reste en priorité background.",
+        "AsyncDraftPersister reporte l’écriture et garantit les flushNow critiques.",
+        "OverlayNavigationLoader isole les lectures N+1 et filtre les générations périmées.",
+        "OverlayTranscriptEditor, TranscriptTailFollower et OverlayService orchestrent l’UI sans calcul ni I/O lourd."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Vue Séquence / Data-Flow",
+      "items": [
+        "Déclencheur : parole TinyASR ou tap/scroll/clic sur la pastille.",
+        "Validation : coalescence ~100 ms, dernier snapshot gagnant, annulation des publications tardives.",
+        "Transformation : texte prêt puis UpdateResult(text, caretOffset) avec ancre figée.",
+        "Stockage : schedule(payload) hors UI puis flushNow() sur événement critique.",
+        "Retour UI : aperçu et scroll fluide ; les erreurs bloquent les résultats périmés ou garantissent le flush."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Résilience",
+      "items": [
+        "close() ou cancel() du pipeline empêche une publication live tardive.",
+        "La génération du loader ignore un snapshot de navigation ancien.",
+        "Le curseur fige protectedWords avant toute révision TinyASR au milieu du texte.",
+        "flushNow protège pause, arrêt, annulation, capture d’image et destruction du service."
+      ]
+    }
+  ]
+}
