@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "51bdcfe2-cc03-41d5-90fa-e93312b9ff58",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/ulliemaillot/dev_project/dictai/.worktrees/overlay-fluidity-cursor/docs/architecture/overlay-fluidity-cursor-plan.json",
+  "output": "/Users/ulliemaillot/dev_project/dictai/.worktrees/overlay-fluidity-cursor/docs/architecture/overlay-fluidity-cursor-plan.html",
+  "specification": {
+    "sha256": "d372417ea8948ca9731d2561e917613e3ec9877c68e319f38d25d55df8fed6bc",
+    "bytes": 44614
+  },
+  "artifact": {
+    "sha256": "fef2ac7a0d41acf830cfcbe692ec7bf7a0830b734677179ef24bbd9de61d12a5",
+    "bytes": 955581
+  }
+}
