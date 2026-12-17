@@ -9,6 +9,12 @@ internal class EditableTranscript {
     private var displayed = ""
     private var manualRanges = emptyList<IntRange>()
 
+    // Anchor state for cursor-targeted insertion
+    private var anchorBefore = ""
+    private var anchorAfter = ""
+    private var isAnchoredMid = false
+    private var lastProcessedAsrLength = 0
+
     @Synchronized fun hasUserEdits(): Boolean = userEdited
 
     /** Only actual keyboard changes are exempt from explicit hesitation removal. */
@@ -23,20 +29,53 @@ internal class EditableTranscript {
         userEdited = false
         displayed = ""
         manualRanges = emptyList()
+        anchorBefore = ""
+        anchorAfter = ""
+        isAnchoredMid = false
     }
 
-    @Synchronized fun edit(text: String) {
+    @Synchronized fun edit(text: String, caretOffset: Int? = null) {
         trackChange(text, manual = true)
         userEdited = true
-        anchor(text)
+        anchor(text, caretOffset)
     }
 
     /** Insert a context reference without pretending it was a manual wording correction. */
-    @Synchronized fun anchor(text: String) {
+    @Synchronized fun anchor(text: String, caretOffset: Int? = null) {
         trackChange(text, manual = false)
         edited = text
         protectedWords = raw.size
+        if (caretOffset != null) {
+            val offset = caretOffset.coerceIn(0, text.length)
+            anchorBefore = text.substring(0, offset)
+            anchorAfter = text.substring(offset)
+            isAnchoredMid = anchorAfter.isNotEmpty()
+        } else {
+            anchorBefore = text
+            anchorAfter = ""
+            isAnchoredMid = false
+        }
     }
+
+    /** Explicitly set the insertion anchor at a raw offset in the displayed text. */
+    @Synchronized fun setInsertionAnchor(rawOffset: Int) {
+        val offset = rawOffset.coerceIn(0, displayed.length)
+        anchorBefore = displayed.substring(0, offset)
+        anchorAfter = displayed.substring(offset)
+        protectedWords = raw.size
+        isAnchoredMid = anchorAfter.isNotEmpty()
+    }
+
+    /** Move the anchor to the end of the text, freezing the current segment. */
+    @Synchronized fun moveAnchorToEnd() {
+        anchorBefore = displayed
+        anchorAfter = ""
+        protectedWords = Int.MAX_VALUE
+        isAnchoredMid = false
+        lastProcessedAsrLength = raw.joinToString(" ").length
+    }
+
+    @Synchronized fun isAnchoredMidText(): Boolean = isAnchoredMid
 
     // Align the recognizer's words, not vocabulary output: a two-word alias can become one name.
     // Transform only the unedited continuation so a user's manual prefix is never rewritten.
@@ -46,6 +85,7 @@ internal class EditableTranscript {
         val next = matches.map { it.value }
         if (edited == null) {
             raw = next
+            edited = text
             return SpeechCapitalization.normalize(transform(text), language = language, protectedTerms = protectedTerms)
                 .also { displayed = it }
         }
@@ -63,11 +103,88 @@ internal class EditableTranscript {
             .also { displayed = it }
     }
 
+    /** Update returning both the text and the caret offset at the end of the inserted segment. */
+    @Synchronized fun updateWithCaret(text: String, language: DictationLanguage = DictationLanguage.FRENCH,
+        protectedTerms: List<String> = emptyList(), transform: (String) -> String = { it }): UpdateResult {
+        val matches = Regex("\\S+").findAll(text).toList()
+        val next = matches.map { it.value }
+        if (edited == null) {
+            raw = next
+            val normalized = SpeechCapitalization.normalize(transform(text), language = language, protectedTerms = protectedTerms)
+                .also { displayed = it }
+            return UpdateResult(normalized, normalized.length)
+        }
+
+        // If not anchored mid-text (anchor at end), delegate to update() for proper ASR streaming
+        if (!isAnchoredMid) {
+            // Reset protectedWords to avoid Int.MAX_VALUE issues in mapBoundary
+            protectedWords = raw.size
+            val updated = update(text, language, protectedTerms, transform)
+            displayed = updated
+            val caretOffset = displayed.length
+            return UpdateResult(displayed, caretOffset)
+        }
+
+        // Anchored mid-text: use existing anchor logic
+        protectedWords = mapBoundary(raw, next, protectedWords)
+        // Do not update raw: it should only track ASR words, not user insertions
+        val prefix = anchorBefore
+        val after = anchorAfter
+
+        val tailText = matches.getOrNull(protectedWords)?.range?.first?.let { text.substring(it) }.orEmpty()
+        val tail = SpeechCapitalization.normalize(
+            transform(tailText),
+            after = prefix, language = language, protectedTerms = protectedTerms,
+        )
+        if (tail.isEmpty()) {
+            displayed = prefix + after
+            return UpdateResult(displayed, prefix.length)
+        }
+        val sentenceStart = prefix.trimEnd().lastOrNull() in listOf('.', '!', '?', '…') || prefix.endsWith('\n')
+        val continuation = if (sentenceStart) tail.replaceFirstChar { it.titlecase() } else tail
+
+        // Space before if needed
+        val beforeSpace = if (prefix.isEmpty() || prefix.last().isWhitespace()) "" else " "
+        // Space after if needed: don't add if 'after' already starts with whitespace or punctuation
+        val afterSpace = if (after.isEmpty()) "" else
+            if (after.first().isWhitespace() || after.first() in ".!?;:,)]»…") "" else " "
+
+        displayed = prefix + beforeSpace + continuation + afterSpace + after
+        val caretOffset = (prefix + beforeSpace + continuation + afterSpace).length
+        return UpdateResult(displayed, caretOffset)
+    }
+
     /** A manually written draft remains publishable when the recognizer returns no speech. */
     @Synchronized fun resolveFinal(recognized: String?, language: DictationLanguage = DictationLanguage.FRENCH,
-        protectedTerms: List<String> = emptyList(), transform: (String) -> String = { it }): String? =
-        if (recognized.isNullOrBlank()) edited?.also { displayed = it }
-        else update(recognized, language, protectedTerms, transform)
+        protectedTerms: List<String> = emptyList(), transform: (String) -> String = { it }): String? {
+        if (recognized.isNullOrBlank()) return edited?.also { displayed = it }
+        if (isAnchoredMid) {
+            // Use anchor logic for mid-text insertion finalization
+            val matches = Regex("\\S+").findAll(recognized!!).toList()
+            val next = matches.map { it.value }
+            protectedWords = mapBoundary(raw, next, protectedWords)
+            // Do not update raw: it should only track ASR words
+            val prefix = anchorBefore
+            val after = anchorAfter
+            val tailText = matches.getOrNull(protectedWords)?.range?.first?.let { recognized.substring(it) }.orEmpty()
+            val tail = SpeechCapitalization.normalize(
+                transform(tailText),
+                after = prefix, language = language, protectedTerms = protectedTerms,
+            )
+            if (tail.isEmpty()) {
+                displayed = prefix + after
+                return displayed
+            }
+            val sentenceStart = prefix.trimEnd().lastOrNull() in listOf('.', '!', '?', '…') || prefix.endsWith('\n')
+            val continuation = if (sentenceStart) tail.replaceFirstChar { it.titlecase() } else tail
+            val beforeSpace = if (prefix.isEmpty() || prefix.last().isWhitespace()) "" else " "
+            val afterSpace = if (after.isEmpty()) "" else
+                if (after.first().isWhitespace() || after.first() in ".!?;:,)]»…") "" else " "
+            displayed = prefix + beforeSpace + continuation + afterSpace + after
+            return displayed
+        }
+        return update(recognized, language, protectedTerms, transform)
+    }
 
     private fun trackChange(next: String, manual: Boolean) {
         if (next == displayed) return
@@ -130,4 +247,6 @@ internal class EditableTranscript {
         }
         return common + j
     }
+
+    data class UpdateResult(val text: String, val caretOffset: Int)
 }

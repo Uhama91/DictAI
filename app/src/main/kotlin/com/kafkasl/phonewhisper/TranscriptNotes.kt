@@ -18,7 +18,11 @@ internal data class TranscriptNote(
     val folderId: String? = null,
     /** Legacy notes are treated as already classified; newly saved notes set this false. */
     val folderChoicePrompted: Boolean = true,
-)
+) {
+    /** Test-compatible constructor matching legacy signature: (id, title, text, createdAt, updatedAt, folderId). */
+    constructor(id: String, title: String, text: String, createdAt: Long, updatedAt: Long, folderId: String?) :
+        this(id, title, text, updatedAt, false, emptyList(), folderId, true)
+}
 
 internal interface TranscriptNoteStorage {
     fun all(): List<TranscriptNote>
