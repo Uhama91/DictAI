@@ -117,6 +117,8 @@ class LiveStreamingTranscriber private constructor(
         }
 
         private fun runWorker() {
+            // Background priority to avoid competing with UI / RenderThread.
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             var stream: StreamingStream? = null
             try {
                 stream = recognizer.createStream(transcribeCppLanguage)
