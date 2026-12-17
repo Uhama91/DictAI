@@ -13,6 +13,7 @@ internal class TranscriptTailFollower(
     private val editing: () -> Boolean = { editor.isFocused },
     private val clock: () -> Long = SystemClock::uptimeMillis,
     private val enabled: () -> Boolean,
+    private val getCaretLineY: (() -> Int)? = null,
 ) {
     private val state = TranscriptFollowState()
     private var touching = false
@@ -23,7 +24,8 @@ internal class TranscriptTailFollower(
         if (ready()) {
             // A WRAP_CONTENT EditText inside a ScrollView must not retain its own caret scroll.
             editor.scrollTo(0, 0)
-            scroll.scrollTo(0, (editor.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0))
+            val targetY = getTargetY()
+            scroll.smoothScrollTo(0, targetY)
             state.followed()
         } else if (enabled() && state.pending) editor.postDelayed(retry, 100L)
         true
@@ -31,6 +33,9 @@ internal class TranscriptTailFollower(
 
     /** Following is a viewport policy; it must not move the caret while editing. */
     val followsTail: Boolean get() = enabled() && state.following
+
+    /** Whether the viewport is currently detached from the active target (cursor line or tail). */
+    val isDetachedFromTarget: Boolean get() = enabled() && state.pending && !ready()
 
     fun userInteraction() { state.userInteraction(clock()) }
     fun touch(active: Boolean) { touching = active; userInteraction() }
@@ -53,5 +58,10 @@ internal class TranscriptTailFollower(
     private fun stopListening() {
         if (listening && scroll.viewTreeObserver.isAlive) scroll.viewTreeObserver.removeOnPreDrawListener(beforeDraw)
         listening = false
+    }
+
+    private fun getTargetY(): Int {
+        return getCaretLineY?.invoke()
+            ?: (editor.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
     }
 }

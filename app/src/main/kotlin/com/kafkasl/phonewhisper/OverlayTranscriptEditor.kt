@@ -12,7 +12,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import kotlin.math.abs
 
-/** The first touch acquires the overlay, then opens the IME after the caret gesture is complete. */
+/** Gesture-first editor: short tap → beginEditing + acquireWindow + onCaretTargeted; drag → scroll only. */
 internal open class OverlayTranscriptEditor(context: Context) : EditText(context) {
     var acquireWindow: () -> Unit = {}
     var finishEditing: () -> Unit = {}
@@ -21,6 +21,8 @@ internal open class OverlayTranscriptEditor(context: Context) : EditText(context
     var imageBlockRange: (String) -> Pair<Int, Int>? = { null }
     var moveImageBlockToEditorOffset: (String, Int) -> Boolean = { _, _ -> false }
     var onProtectedImageClipboard: () -> Unit = {}
+    /** Called when a short tap places the caret at a specific offset (before keyboard appears). */
+    var onCaretTargeted: (Int) -> Unit = {}
     var isEditing = false
         private set
     private val keyboard = EditorKeyboardRequest()
@@ -82,7 +84,7 @@ internal open class OverlayTranscriptEditor(context: Context) : EditText(context
             if (pressedImageBlockId != null) selectedImageBlockId = pressedImageBlockId
             draggingImageBlockId = null
             pressedImageBlockId?.let { postDelayed(imageLongPress, ViewConfiguration.getLongPressTimeout().toLong()) }
-            beginEditing()
+            // DO NOT call beginEditing() here - deferred to ACTION_UP for short taps
         } else if (event.actionMasked == MotionEvent.ACTION_MOVE) {
             if (abs(event.x - downX) + abs(event.y - downY) > slop) {
                 moved = true
@@ -115,7 +117,13 @@ internal open class OverlayTranscriptEditor(context: Context) : EditText(context
                     text.toString() == initialText) {
                     val range = tappedBlockId?.let(imageBlockRange)
                     if (range != null) runCatching { setSelection(range.first, range.second) }
-                    else initialOffset?.let { setSelection(it.coerceIn(0, length())) }
+                    else {
+                        val offset = initialOffset?.coerceIn(0, length()) ?: selectionEnd.coerceIn(0, length())
+                        setSelection(offset)
+                        onCaretTargeted(offset)
+                    }
+                    // Short tap: now acquire window, focus, and keyboard
+                    beginEditing()
                 }
                 initialOffset = null; initialText = null
                 pressedImageBlockId = null

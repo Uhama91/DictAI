@@ -45,6 +45,9 @@ import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.min
@@ -288,12 +291,7 @@ class OverlayService : Service() {
             try { showNotesOverlay(notesView) } finally { refreshingSyncedNotesMenu = false }
         }
     }
-    private sealed class NotesView {
-        data object Root : NotesView()
-        data object Unfiled : NotesView()
-        data class Folder(val id: String) : NotesView()
-    }
-    private var notesView: NotesView = NotesView.Root
+    private var notesView: OverlayNavigationLoader.NotesView = OverlayNavigationLoader.NotesView.Root
     private var pendingFolderChoiceNoteId: String? = null
     private var purpose = DictationPurpose.MESSAGE
     @Volatile private var meetingModeActive = false
@@ -328,6 +326,80 @@ class OverlayService : Service() {
     private var exportPanel: OverlayExportPanel? = null
     private var exportNoteId: String? = null
     private val exportAccessibilityPrevious = mutableMapOf<View, Int>()
+
+    // Fluidity components (Boxes 1-4)
+    private val livePreviewPipeline by lazy {
+        LivePreviewPipeline<Pair<EditableTranscript.UpdateResult, String>>(
+            coalesceMs = 100L,
+            transform = transformLabel@{ committed, tentative ->
+                val run = activeRun ?: return@transformLabel Pair(EditableTranscript.UpdateResult("", 0), committed)
+                val text = listOf(committed.trim(), tentative.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+                if (text.isBlank()) Pair(EditableTranscript.UpdateResult("", 0), committed)
+                else Pair(editableTranscript.updateWithCaret(text, run.formatOptions.language,
+                    vocabularyCache) { normalizeRecognizedText(it, run.formatOptions) }, committed)
+            },
+            deliver = deliverLabel@{ (result, committed) ->
+                val run = activeRun ?: return@deliverLabel
+                DictationPreviewPublicationGate.publishIfAllowed(
+                    isCurrentRun = isCurrentRun(run),
+                    isRecording = state == State.RECORDING,
+                    cancellation = run.cancellation,
+                ) {
+                    val editor = liveText ?: return@publishIfAllowed
+                    if (result.text.isNotEmpty()) editor.hint = "Touchez pour corriger pendant la dictée"
+                    val oldProjection = imageBlockRenderer.read(editor)
+                    val old = oldProjection.rawText()
+                    if (old != result.text) {
+                        updatingLiveText = true
+                        try {
+                            val prefix = old.commonPrefixWith(result.text).length
+                            val suffix = old.drop(prefix).commonSuffixWith(result.text.drop(prefix)).length
+                            val selectionStart = oldProjection.rawOffsetForEditor(editor.selectionStart.coerceAtLeast(0))
+                            val selectionEnd = oldProjection.rawOffsetForEditor(editor.selectionEnd.coerceAtLeast(0))
+                            val blocks = oldProjection.blocks.map { block ->
+                                val moved = DraftImageContext.move(
+                                    listOf(DraftImageCapture(block.id, block.rawOffset)),
+                                    old,
+                                    result.text,
+                                ).single()
+                                block.copy(rawOffset = moved.offset)
+                            }
+                            val nextProjection = TranscriptImageBlocks.fromBlocks(result.text, blocks)
+                            val mappedSelection = TranscriptSelectionMapping.afterReplacement(
+                                selectionStart, selectionEnd, prefix, old.length - suffix,
+                                result.text.length - suffix, result.text.length,
+                            )
+                            renderTranscriptProjection(
+                                nextProjection,
+                                mappedSelection?.start,
+                                mappedSelection?.end,
+                            )
+                        } finally { updatingLiveText = false }
+                    }
+                    asyncDraftPersister.schedule(result.text)
+                    checkpointMeetingParagraphs(committed)
+                    setLivePreviewVisible(true)
+                    tailFollower?.changed()
+                }
+            },
+        )
+    }
+    private val asyncDraftPersister by lazy { AsyncDraftPersister<String>(
+        debounceMs = 400L,
+        writer = { text -> draftStore.save(text) },
+    ) }
+    private var vocabularyCache = emptyList<String>()
+    private val navigationLoader by lazy {
+        OverlayNavigationLoader(
+            notes = notes,
+            meetingSessionStore = meetingSessionStore,
+            context = this@OverlayService,
+            deliver = { runnable -> main.post(runnable) },
+            ioDispatcher = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            uiDispatcher = main,
+        )
+    }
+    private var returnToTailButton: ImageButton? = null
     private data class ExportResume(
         val liveVisible: Boolean,
         val panelHidden: Boolean,
@@ -923,7 +995,7 @@ class OverlayService : Service() {
         val run = activeRun ?: return
         tapCoordinator.reset()
         run.captureGate.pause()
-        persistDraft(rawTranscriptText())
+        asyncDraftPersister.flushNow(rawTranscriptText())
         setState(State.PAUSING)
         setLivePreviewVisible(true)
         val recorder = audioRecord
@@ -1050,6 +1122,7 @@ class OverlayService : Service() {
             return
         }
         run.captureGate.pause()
+        asyncDraftPersister.flushNow(rawTranscriptText())
         formatDialog?.dismiss()
         liveText?.isEnabled = false
         resetVocabularyLearning()
@@ -1301,6 +1374,7 @@ class OverlayService : Service() {
         if (state != State.RECORDING) return
         val run = activeRun ?: return
         run.captureGate.pause()
+        asyncDraftPersister.flushNow(rawTranscriptText())
         // CANCELLING blocks a second AudioRecord until the current reader has fully exited.
         run.completion.markWorkerStarted()
         if (!requestCancellation(run, showFeedback)) {
@@ -1670,7 +1744,9 @@ class OverlayService : Service() {
 
     private fun updateLivePreview(committed: String, tentative: String) {
         val run = activeRun ?: return
-        main.post { renderLivePreview(run, committed, tentative) }
+        // Update vocabulary cache once per run for the live preview
+        vocabularyCache = Vocabulary.corrections(this).map { it.second }
+        livePreviewPipeline.submit(committed, tentative)
     }
 
     private fun renderLivePreview(run: ActiveDictationRun, committed: String, tentative: String) {
@@ -1683,31 +1759,31 @@ class OverlayService : Service() {
             isRecording = state == State.RECORDING,
             cancellation = run.cancellation,
         ) {
-            val display = editableTranscript.update(text, run.formatOptions.language,
-                Vocabulary.corrections(this).map { it.second }) { normalizeRecognizedText(it, run.formatOptions) }
+            val display = editableTranscript.updateWithCaret(text, run.formatOptions.language,
+                vocabularyCache) { normalizeRecognizedText(it, run.formatOptions) }
             val editor = liveText ?: return@publishIfAllowed
-            if (display.isNotEmpty()) editor.hint = "Touchez pour corriger pendant la dictée"
+            if (display.text.isNotEmpty()) editor.hint = "Touchez pour corriger pendant la dictée"
             val oldProjection = imageBlockRenderer.read(editor)
             val old = oldProjection.rawText()
-            if (old != display) {
+            if (old != display.text) {
                 updatingLiveText = true
                 try {
-                    val prefix = old.commonPrefixWith(display).length
-                    val suffix = old.drop(prefix).commonSuffixWith(display.drop(prefix)).length
+                    val prefix = old.commonPrefixWith(display.text).length
+                    val suffix = old.drop(prefix).commonSuffixWith(display.text.drop(prefix)).length
                     val selectionStart = oldProjection.rawOffsetForEditor(editor.selectionStart.coerceAtLeast(0))
                     val selectionEnd = oldProjection.rawOffsetForEditor(editor.selectionEnd.coerceAtLeast(0))
                     val blocks = oldProjection.blocks.map { block ->
                         val moved = DraftImageContext.move(
                             listOf(DraftImageCapture(block.id, block.rawOffset)),
                             old,
-                            display,
+                            display.text,
                         ).single()
                         block.copy(rawOffset = moved.offset)
                     }
-                    val nextProjection = TranscriptImageBlocks.fromBlocks(display, blocks)
+                    val nextProjection = TranscriptImageBlocks.fromBlocks(display.text, blocks)
                     val mappedSelection = TranscriptSelectionMapping.afterReplacement(
                         selectionStart, selectionEnd, prefix, old.length - suffix,
-                        display.length - suffix, display.length,
+                        display.text.length - suffix, display.text.length,
                     )
                     renderTranscriptProjection(
                         nextProjection,
@@ -1716,10 +1792,11 @@ class OverlayService : Service() {
                     )
                 } finally { updatingLiveText = false }
             }
-            persistDraft(display)
+            asyncDraftPersister.schedule(display.text)
             checkpointMeetingParagraphs(committed)
             setLivePreviewVisible(true)
-            scrollTranscriptToEnd(run)
+            // Update tail follower with new caret position from the pipeline result
+            tailFollower?.changed()
         }
     }
 
@@ -1795,6 +1872,16 @@ class OverlayService : Service() {
     private fun scrollTranscriptToEnd(run: ActiveDictationRun) {
         if (!isCurrentRun(run) || state != State.RECORDING) return
         tailFollower?.changed()
+    }
+
+    private fun updateReturnToTailButtonVisibility() {
+        val follower = tailFollower
+        val editor = liveText
+        if (follower == null || editor == null || returnToTailButton == null) return
+        val detached = follower.isDetachedFromTarget
+        val anchoredMid = editableTranscript.isAnchoredMidText()
+        val show = detached || anchoredMid
+        returnToTailButton!!.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun protectedVocabularyTerms(text: String): List<String> = Vocabulary.corrections(this)
@@ -2711,7 +2798,19 @@ class OverlayService : Service() {
             addView(liveView, FrameLayout.LayoutParams(-1, -2))
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> tailFollower?.resized() }
         }
-        tailFollower = TranscriptTailFollower(liveView, scroll, editing = { liveView.isEditing }) { state == State.RECORDING && activeRun != null }
+        tailFollower = TranscriptTailFollower(
+            liveView, scroll,
+            editing = { liveView.isEditing },
+            enabled = { state == State.RECORDING && activeRun != null },
+            getCaretLineY = {
+                val layout = liveView.layout
+                if (layout == null) return@TranscriptTailFollower (liveView.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
+                val line = layout.getLineForOffset(liveView.selectionEnd.coerceAtLeast(0))
+                val lineTop = layout.getLineTop(line)
+                val lineBottom = layout.getLineBottom(line)
+                (lineTop + lineBottom) / 2 - scroll.height / 2
+            }
+        )
         val panelBody = object : FrameLayout(this) {
             private val backGesture = RightSwipeBackGesture(this@OverlayService)
             override fun dispatchTouchEvent(event: MotionEvent): Boolean = backGesture.dispatch(
@@ -2865,6 +2964,31 @@ class OverlayService : Service() {
         toolbar.addView(expand, LinearLayout.LayoutParams((48 * dp).toInt(), -1))
         toolbar.addView(hide, LinearLayout.LayoutParams((48 * dp).toInt(), -1))
         panelBody.addView(toolbar, FrameLayout.LayoutParams(-1, (48 * dp).toInt(), Gravity.TOP))
+        // Floating ↓ button to return to tail and re-attach follow
+        returnToTailButton = ImageButton(this).apply {
+            setImageResource(R.drawable.ic_arrow_down)
+            imageTintList = ColorStateList.valueOf(overlayPalette.green)
+            contentDescription = "Revenir à la fin de la dictée"
+            background = android.graphics.drawable.RippleDrawable(
+                ColorStateList.valueOf(overlayWithAlpha(overlayPalette.green, 0x55)), null, null,
+            )
+            setPadding((12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt(), (12 * dp).toInt())
+            visibility = View.GONE
+            setOnClickListener {
+                editableTranscript.moveAnchorToEnd()
+                liveText?.let { editor ->
+                    editor.setSelection(editor.length())
+                    editor.onCaretTargeted?.invoke(editor.length())
+                }
+                tailFollower?.let { follower ->
+                    // Force immediate follow to tail
+                    follower.changed()
+                }
+            }
+        }
+        panelBody.addView(returnToTailButton!!, FrameLayout.LayoutParams(
+            (48 * dp).toInt(), (48 * dp).toInt(), Gravity.BOTTOM or Gravity.END
+        ).apply { bottomMargin = (16 * dp).toInt(); rightMargin = (16 * dp).toInt() })
         val editorActions = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding((8 * dp).toInt(), 0, (8 * dp).toInt(), 0)
@@ -3211,12 +3335,16 @@ class OverlayService : Service() {
                         val pauseRecording = pauseGesture.release(dx, dy)
                         val selectNotes = notesGesture.release(dx, dy)
                         if (selectFormat) {
+                            vibrate(15)
                             showQuickFormatMenu()
                         } else if (pauseRecording && state == State.RECORDING) {
+                            vibrate(15)
                             pauseRec()
                         } else if (selectNotes) {
+                            vibrate(15)
                             archiveOrShowNotes()
                         } else if (showText && (state == State.PAUSED || state == State.PAUSING)) {
+                            vibrate(15)
                             val run = activeRun
                             if (purpose == DictationPurpose.NOTE || panelHidden) {
                                 panelHidden = false
@@ -3227,6 +3355,7 @@ class OverlayService : Service() {
                                 if (state == State.PAUSED) stopRec()
                             } else insertPausedMessage()
                         } else if (showText && isTranscriptEditable()) {
+                            vibrate(15)
                             panelHidden = false
                             setLivePreviewVisible(true)
                         }
@@ -3270,6 +3399,10 @@ class OverlayService : Service() {
         }
         container = pillView; pill = pillView; wave = waveView; loader = loaderView
         liveText = liveView
+        // Wire up onCaretTargeted to update return-to-tail button visibility
+        liveText?.onCaretTargeted = { offset ->
+            updateReturnToTailButtonVisibility()
+        }
         liveScroll = scroll
         this.livePanel = livePanel
         livePanelBody = panelBody
@@ -3417,6 +3550,7 @@ class OverlayService : Service() {
         }
         val projection = currentTranscriptProjection()
         val rawText = projection.rawText()
+        asyncDraftPersister.flushNow(rawText)
         val visibleImages = projection.blocks.flatMap { it.images }.distinctBy { it.id }
         val remaining = (NoteImage.MAX_IMAGES - visibleImages.size).coerceAtLeast(0)
         if (remaining == 0) { toast("La note est limitée à ${NoteImage.MAX_IMAGES} images."); return }
@@ -3431,7 +3565,6 @@ class OverlayService : Service() {
         ) }.getOrElse {
             toast("Capture indisponible : vérifiez l’espace de stockage."); return
         }
-        draftStore.save(rawText)
         val existingNoteImages = notes.get(activeNoteId)?.images?.size ?: 0
         if (!draftStore.reserveCapture(pending.id, existingNoteImages, caret.rawOffset, caret.orderAtOffset)) {
             runCatching { imageStore.cancelBatch(pending.id) }
@@ -4237,7 +4370,7 @@ class OverlayService : Service() {
     private fun persistDraft(text: String) {
         val raw = TranscriptImageBlocks.rawText(text)
         draftStore.purpose = purpose
-        draftStore.save(raw)
+        asyncDraftPersister.schedule(raw)
         val projection = projectionForText(raw)
         draftStore.syncProjection(projection.blocks)
         activeNoteId?.let { id ->
@@ -4263,6 +4396,7 @@ class OverlayService : Service() {
         recoveredDraft = null
         activeNoteId = null
         purpose = DictationPurpose.MESSAGE
+        asyncDraftPersister.cancelPending()
         draftStore.clear()
         refreshNoteImages()
         setLivePreviewVisible(false)
@@ -4317,10 +4451,10 @@ class OverlayService : Service() {
         showNotesOverlay(noteListLocation(notes.get(note.id) ?: note))
     }
 
-    private fun noteListLocation(note: TranscriptNote): NotesView = when {
-        note.folderId != null -> NotesView.Folder(note.folderId)
-        notesView == NotesView.Unfiled -> NotesView.Unfiled
-        else -> NotesView.Root
+    private fun noteListLocation(note: TranscriptNote): OverlayNavigationLoader.NotesView = when {
+        note.folderId != null -> OverlayNavigationLoader.NotesView.Folder(note.folderId)
+        notesView == OverlayNavigationLoader.NotesView.Unfiled -> OverlayNavigationLoader.NotesView.Unfiled
+        else -> OverlayNavigationLoader.NotesView.Root
     }
 
     private fun openNote(note: TranscriptNote) {
@@ -4545,124 +4679,133 @@ class OverlayService : Service() {
         catch (_: Exception) { toast("Impossible d’afficher le menu flottant.") }
     }
 
-    private fun showNotesOverlay(view: NotesView = NotesView.Root) {
+    private fun showNotesOverlay(view: OverlayNavigationLoader.NotesView = OverlayNavigationLoader.NotesView.Root) {
         if (!refreshingSyncedNotesMenu) PreferenceSyncCoordinator.get(this).requestSync()
         if (hasImageCaptureInFlight()) { toast("Terminez l’ajout des images en attente."); return }
         val actualView = when (view) {
-            is NotesView.Folder -> if (notes.getFolder(view.id) == null) NotesView.Root else view
+            is OverlayNavigationLoader.NotesView.Folder -> if (notes.getFolder(view.id) == null) OverlayNavigationLoader.NotesView.Root else view
             else -> view
         }
         notesView = actualView
-        val entries = mutableListOf<MenuEntry>()
-        when (actualView) {
-            NotesView.Root -> {
-                entries += MenuEntry("＋ Nouvelle note", ::createNewNoteFromNotes)
-                entries += MenuEntry("＋ Nouveau dossier", { createFolderDialog(NotesView.Root) })
-                val folders = notes.folders()
-                if (folders.isEmpty()) {
-                    appendNoteEntries(entries, notes.all(), NotesView.Root)
-                } else {
-                    folders.forEach { folder ->
-                        val count = notes.all(folder.id).size
-                        val actions = { showFolderActions(folder) }
+        // Immediate haptic feedback
+        vibrate(15)
+        // Load asynchronously with generation-based stale-result rejection
+        navigationLoader.loadNotes(actualView) { snapshot ->
+            if (snapshot.actualView != notesView) return@loadNotes // Stale result
+            val entries = mutableListOf<MenuEntry>()
+            when (snapshot.actualView) {
+                OverlayNavigationLoader.NotesView.Root -> {
+                    entries += MenuEntry("＋ Nouvelle note", ::createNewNoteFromNotes)
+                    entries += MenuEntry("＋ Nouveau dossier", { createFolderDialog(OverlayNavigationLoader.NotesView.Root) })
+                    if (snapshot.folders.isEmpty()) {
+                        appendNoteEntries(entries, snapshot.notes, OverlayNavigationLoader.NotesView.Root)
+                    } else {
+                        snapshot.folders.forEach { folderSummary ->
+                            val folder = notes.getFolder(folderSummary.id)
+                            val actions = folder?.let { f -> { showFolderActions(f) } }
+                            entries += MenuEntry(
+                                folderSummary.name,
+                                { showNotesOverlay(OverlayNavigationLoader.NotesView.Folder(folderSummary.id)) },
+                                longClick = actions,
+                                subtitle = if (folderSummary.count == 0) "Dossier vide" else "${folderSummary.count} note${if (folderSummary.count > 1) "s" else ""}",
+                                trailingAction = actions,
+                            )
+                        }
+                        val actions = { showNotesOverlay(OverlayNavigationLoader.NotesView.Unfiled) }
                         entries += MenuEntry(
-                            folder.name,
-                            { showNotesOverlay(NotesView.Folder(folder.id)) },
-                            longClick = actions,
-                            subtitle = if (count == 0) "Dossier vide" else "$count note${if (count > 1) "s" else ""}",
-                            trailingAction = actions,
+                            "Sans dossier", actions,
+                            subtitle = if (snapshot.unfiledCount == 0) "Aucune note" else "${snapshot.unfiledCount} note${if (snapshot.unfiledCount > 1) "s" else ""}",
                         )
                     }
-                    val unfiled = notes.all(null)
-                    val actions = { showNotesOverlay(NotesView.Unfiled) }
-                    entries += MenuEntry(
-                        "Sans dossier", actions,
-                        subtitle = if (unfiled.isEmpty()) "Aucune note" else "${unfiled.size} note${if (unfiled.size > 1) "s" else ""}",
-                    )
+                }
+                OverlayNavigationLoader.NotesView.Unfiled -> {
+                    entries += MenuEntry("← Mes dossiers", { showNotesOverlay(OverlayNavigationLoader.NotesView.Root) })
+                    entries += MenuEntry("＋ Nouvelle note", { createBlankNote(folderId = null, classify = true) })
+                    appendNoteEntries(entries, snapshot.notes, OverlayNavigationLoader.NotesView.Unfiled)
+                }
+                is OverlayNavigationLoader.NotesView.Folder -> {
+                    val folder = notes.getFolder(snapshot.actualView.id) ?: return@loadNotes showNotesOverlay(OverlayNavigationLoader.NotesView.Root)
+                    entries += MenuEntry("← Mes dossiers", { showNotesOverlay(OverlayNavigationLoader.NotesView.Root) })
+                    entries += MenuEntry("＋ Nouvelle note", { createBlankNote(folder.id, classify = true) })
+                    appendNoteEntries(entries, snapshot.notes, snapshot.actualView)
                 }
             }
-            NotesView.Unfiled -> {
-                entries += MenuEntry("← Mes dossiers", { showNotesOverlay(NotesView.Root) })
-                entries += MenuEntry("＋ Nouvelle note", { createBlankNote(folderId = null, classify = true) })
-                appendNoteEntries(entries, notes.all(null), NotesView.Unfiled)
+            if (entries.size == 2 && !snapshot.hasAnyNotes && snapshot.actualView == OverlayNavigationLoader.NotesView.Root) {
+                entries += MenuEntry("Aucune note enregistrée", {}, subtitle = "Les notes apparaîtront ici après Terminer.", enabled = false)
             }
-            is NotesView.Folder -> {
-                val folder = notes.getFolder(actualView.id) ?: return showNotesOverlay(NotesView.Root)
-                entries += MenuEntry("← Mes dossiers", { showNotesOverlay(NotesView.Root) })
-                entries += MenuEntry("＋ Nouvelle note", { createBlankNote(folder.id, classify = true) })
-                appendNoteEntries(entries, notes.all(folder.id), actualView)
+            val title = when (snapshot.actualView) {
+                OverlayNavigationLoader.NotesView.Root -> "Mes notes"
+                OverlayNavigationLoader.NotesView.Unfiled -> "Sans dossier"
+                is OverlayNavigationLoader.NotesView.Folder -> notes.getFolder(snapshot.actualView.id)?.name ?: "Mes notes"
             }
-        }
-        if (entries.size == 2 && notes.all().isEmpty() && actualView == NotesView.Root) {
-            entries += MenuEntry("Aucune note enregistrée", {}, subtitle = "Les notes apparaîtront ici après Terminer.", enabled = false)
-        }
-        val title = when (actualView) {
-            NotesView.Root -> "Mes notes"
-            NotesView.Unfiled -> "Sans dossier"
-            is NotesView.Folder -> notes.getFolder(actualView.id)?.name ?: "Mes notes"
-        }
-        if (actualView == NotesView.Root) {
-            entries += MenuEntry("Historique des dictées", {
-                dismissFloatingMenu()
-                startActivity(Intent(this, DictationHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            if (snapshot.actualView == OverlayNavigationLoader.NotesView.Root) {
+                entries += MenuEntry("Historique des dictées", {
+                    dismissFloatingMenu()
+                    startActivity(Intent(this@OverlayService, DictationHistoryActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                })
+            }
+            showFloatingMenu(title, entries, goBack = if (snapshot.actualView == OverlayNavigationLoader.NotesView.Root) null else {
+                { showNotesOverlay(OverlayNavigationLoader.NotesView.Root) }
             })
+            notesMenuVisible = floatingMenu != null
+            maybePromptFolderChoice()
         }
-        showFloatingMenu(title, entries, goBack = if (actualView == NotesView.Root) null else {
-            { showNotesOverlay(NotesView.Root) }
-        })
-        notesMenuVisible = floatingMenu != null
-        maybePromptFolderChoice()
     }
 
     private fun showQuickFormatMenu() {
-        val installed = LfmFormatEngine.isModelInstalled(this)
-        val current = formatSession.currentMode()
-        fun entry(format: PostProcessingFormat, subtitle: String): MenuEntry {
-            val prefix = if (current.id == format.id) "✓ " else ""
-            return MenuEntry("$prefix${format.name}", {
-                when (val r = formatSession.select(format, installed)) {
-                    is DictationFormatSessionController.SelectionResult.Applied -> {
-                        if (format.id != "normal") LfmFormatEngine.warm(this)
-                        toast("Prochaine dictée : ${r.format.name}")
-                        dismissFloatingMenu()
+        // Immediate haptic feedback
+        vibrate(15)
+        // Load asynchronously with generation-based stale-result rejection
+        navigationLoader.loadQuickFormat { snapshot ->
+            val installed = snapshot.lfmInstalled
+            val current = formatSession.currentMode()
+            fun entry(format: PostProcessingFormat, subtitle: String): MenuEntry {
+                val prefix = if (current.id == format.id) "✓ " else ""
+                return MenuEntry("$prefix${format.name}", {
+                    when (val r = formatSession.select(format, installed)) {
+                        is DictationFormatSessionController.SelectionResult.Applied -> {
+                            if (format.id != "normal") LfmFormatEngine.warm(this@OverlayService)
+                            toast("Prochaine dictée : ${r.format.name}")
+                            dismissFloatingMenu()
+                        }
+                        is DictationFormatSessionController.SelectionResult.RequiresModelDownload -> {
+                            dismissFloatingMenu()
+                            toast("Téléchargez DictAI LFM2.5 350M pour ce mode")
+                            startActivity(Intent(this@OverlayService, LocalLlmSettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
                     }
-                    is DictationFormatSessionController.SelectionResult.RequiresModelDownload -> {
-                        dismissFloatingMenu()
-                        toast("Téléchargez DictAI LFM2.5 350M pour ce mode")
-                        startActivity(Intent(this, LocalLlmSettingsActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }
-            }, subtitle = subtitle)
+                }, subtitle = subtitle)
+            }
+            val recovered: MeetingCheckpoint? = snapshot.recoveredMeeting
+            val meetingEntry = MenuEntry("Réunion longue (structurée)", {
+                meetingModeActive = true
+                purpose = DictationPurpose.NOTE
+                draftStore.purpose = purpose
+                val sessionId = recovered?.sessionId ?: java.util.UUID.randomUUID().toString()
+                activeMeetingSessionId = sessionId
+                runCatching { meetingSessionStore.startOrResume(sessionId) }
+                dismissFloatingMenu()
+                toast("Réunion longue activée — prochain enregistrement dans Réunions")
+                if (state == State.IDLE || state == State.MIC_UNARMED) startRec()
+            }, subtitle = "Checkpoints auto · dossier Réunions")
+            val recoveredEntry = recovered?.let { draft: MeetingCheckpoint ->
+                MenuEntry("Finaliser la réunion récupérée (${draft.paragraphs.size} §)", {
+                    finalizeRecoveredMeeting(draft)
+                }, subtitle = "Checkpoint restauré · dossier Réunions")
+            }
+            val entries = mutableListOf(
+                entry(PostProcessingFormats.normal, "TinyASR + vocabulaire · instantané"),
+                entry(PostProcessingFormats.list, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
+                entry(PostProcessingFormats.email, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
+                meetingEntry,
+            )
+            recoveredEntry?.let { entries += it }
+            entries += MenuEntry("Mes notes & historique", { showNotesOverlay(OverlayNavigationLoader.NotesView.Root) }, subtitle = "Notes, dossiers et historique")
+            showFloatingMenu("Mode de dictée", entries)
         }
-        val recovered = runCatching { meetingSessionStore.loadActiveDraft() }.getOrNull()
-        val meetingEntry = MenuEntry("Réunion longue (structurée)", {
-            meetingModeActive = true
-            purpose = DictationPurpose.NOTE
-            draftStore.purpose = purpose
-            val sessionId = recovered?.sessionId ?: java.util.UUID.randomUUID().toString()
-            activeMeetingSessionId = sessionId
-            runCatching { meetingSessionStore.startOrResume(sessionId) }
-            dismissFloatingMenu()
-            toast("Réunion longue activée — prochain enregistrement dans Réunions")
-            if (state == State.IDLE || state == State.MIC_UNARMED) startRec()
-        }, subtitle = "Checkpoints auto · dossier Réunions")
-        val recoveredEntry = recovered?.let { draft ->
-            MenuEntry("Finaliser la réunion récupérée (${draft.paragraphs.size} §)", {
-                finalizeRecoveredMeeting(draft)
-            }, subtitle = "Checkpoint restauré · dossier Réunions")
-        }
-        val entries = mutableListOf(
-            entry(PostProcessingFormats.normal, "TinyASR + vocabulaire · instantané"),
-            entry(PostProcessingFormats.list, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
-            entry(PostProcessingFormats.email, if (installed) "DictAI LFM2.5 local · 1 dictée" else "Télécharger DictAI LFM2.5 350M (~219 Mo)"),
-            meetingEntry,
-        )
-        recoveredEntry?.let { entries += it }
-        entries += MenuEntry("Mes notes & historique", { showNotesOverlay(NotesView.Root) }, subtitle = "Notes, dossiers et historique")
-        showFloatingMenu("Mode de dictée", entries)
     }
 
-    private fun appendNoteEntries(entries: MutableList<MenuEntry>, values: List<TranscriptNote>, returnView: NotesView) {
+    private fun appendNoteEntries(entries: MutableList<MenuEntry>, values: List<TranscriptNote>, returnView: OverlayNavigationLoader.NotesView) {
         if (values.isEmpty()) {
             entries += MenuEntry(
                 "Aucune note dans ce dossier", {}, subtitle = "Les notes apparaîtront ici après Terminer.", enabled = false,
@@ -4683,7 +4826,7 @@ class OverlayService : Service() {
         }
     }
 
-    private fun showNoteActions(note: TranscriptNote, returnView: NotesView) {
+    private fun showNoteActions(note: TranscriptNote, returnView: OverlayNavigationLoader.NotesView) {
         showFloatingMenu(note.title, listOf(
             MenuEntry("Partager / exporter · texte et images", { launchNoteExport(note) }),
             MenuEntry("Renommer", { renameNote(note, returnView) }),
@@ -4697,11 +4840,11 @@ class OverlayService : Service() {
         showFloatingMenu(folder.name, listOf(
             MenuEntry("Renommer le dossier", { renameFolderDialog(folder) }),
             MenuEntry("Supprimer le dossier", { confirmDeleteFolder(folder) }),
-            MenuEntry("Retour aux dossiers", { showNotesOverlay(NotesView.Root) }),
+            MenuEntry("Retour aux dossiers", { showNotesOverlay(OverlayNavigationLoader.NotesView.Root) }),
         ))
     }
 
-    private fun renameNote(note: TranscriptNote, returnView: NotesView = notesView) {
+    private fun renameNote(note: TranscriptNote, returnView: OverlayNavigationLoader.NotesView = notesView) {
         dismissFloatingMenu()
         val dialogContext = overlayDialogContext()
         val input = EditText(dialogContext).apply { setText(note.title); setSingleLine(); selectAll() }
@@ -4714,7 +4857,7 @@ class OverlayService : Service() {
         dialog.show()
     }
 
-    private fun createFolderDialog(returnView: NotesView) {
+    private fun createFolderDialog(returnView: OverlayNavigationLoader.NotesView) {
         dismissFloatingMenu()
         val dialogContext = overlayDialogContext()
         val input = EditText(dialogContext).apply {
@@ -4742,9 +4885,9 @@ class OverlayService : Service() {
         val dialog = AlertDialog.Builder(dialogContext).setTitle("Renommer le dossier").setView(input)
             .setPositiveButton("Enregistrer") { _, _ ->
                 if (notes.renameFolder(folder.id, input.text.toString()) == null) toast("Nom vide ou dossier déjà existant.")
-                showNotesOverlay(NotesView.Root)
+                showNotesOverlay(OverlayNavigationLoader.NotesView.Root)
             }
-            .setNegativeButton("Annuler") { _, _ -> showNotesOverlay(NotesView.Root) }.create()
+            .setNegativeButton("Annuler") { _, _ -> showNotesOverlay(OverlayNavigationLoader.NotesView.Root) }.create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         formatDialog = dialog
         dialog.setOnDismissListener { formatDialog = null }
@@ -4756,8 +4899,8 @@ class OverlayService : Service() {
         val dialog = AlertDialog.Builder(overlayDialogContext())
             .setTitle("Supprimer « ${folder.name} » ?")
             .setMessage("Les notes resteront conservées dans « Sans dossier ».")
-            .setNegativeButton("Annuler") { _, _ -> showNotesOverlay(NotesView.Root) }
-            .setPositiveButton("Supprimer") { _, _ -> notes.deleteFolder(folder.id); showNotesOverlay(NotesView.Root) }
+            .setNegativeButton("Annuler") { _, _ -> showNotesOverlay(OverlayNavigationLoader.NotesView.Root) }
+            .setPositiveButton("Supprimer") { _, _ -> notes.deleteFolder(folder.id); showNotesOverlay(OverlayNavigationLoader.NotesView.Root) }
             .create()
         dialog.window?.setType(WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY)
         formatDialog = dialog
@@ -4781,7 +4924,7 @@ class OverlayService : Service() {
         openNote(classified)
     }
 
-    private fun chooseNoteFolder(note: TranscriptNote, returnView: NotesView) {
+    private fun chooseNoteFolder(note: TranscriptNote, returnView: OverlayNavigationLoader.NotesView) {
         showFolderChoiceDialog(
             title = "Déplacer « ${note.title} »",
             cancelLabel = "Annuler",
@@ -4871,6 +5014,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
+        asyncDraftPersister.flushNow(rawTranscriptText())
         isRunning = false
         suppressionController?.stop()
         suppressionController = null
