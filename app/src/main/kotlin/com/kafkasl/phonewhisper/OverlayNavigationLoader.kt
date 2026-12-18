@@ -19,6 +19,9 @@ internal class OverlayNavigationLoader(
     private val deliver: (Runnable) -> Unit = { it.run() },
     private val ioDispatcher: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val uiDispatcher: Handler? = null,
+    // Robolectric drives the real OverlayService on the test thread without idling the IO
+    // dispatcher; run work + delivery inline there. Real devices always keep this async.
+    private val synchronous: Boolean = false,
 ) {
     private val generation = AtomicInteger(0)
     private var currentJob: Job? = null
@@ -27,6 +30,12 @@ internal class OverlayNavigationLoader(
     fun <R> load(work: () -> R, onResult: (R) -> Unit) {
         val gen = generation.incrementAndGet()
         currentJob?.cancel()
+        if (synchronous) {
+            currentJob = null
+            val result = work()
+            if (generation.get() == gen) onResult(result)
+            return
+        }
         currentJob = ioDispatcher.launch {
             try {
                 val result = work()
@@ -43,27 +52,15 @@ internal class OverlayNavigationLoader(
     fun loadNotes(view: NotesView, onLoaded: (NotesMenuSnapshot) -> Unit) {
         val gen = generation.incrementAndGet()
         currentJob?.cancel()
+        if (synchronous) {
+            currentJob = null
+            val snapshot = buildNotesSnapshot(view)
+            if (generation.get() == gen) onLoaded(snapshot)
+            return
+        }
         currentJob = ioDispatcher.launch {
             try {
-                val folders = notes?.folders() ?: emptyList()
-                val allNotes = notes?.all() ?: emptyList()
-                // Single-pass count by folder to avoid N+1
-                val countsByFolder = countByFolder(allNotes)
-                val unfiledNotes = allNotes.filter { it.folderId == null }
-                val folderSummaries = folders.map { folder ->
-                    FolderSummary(folder.id, folder.name, countsByFolder[folder.id] ?: 0)
-                }
-                val snapshot = NotesMenuSnapshot(
-                    actualView = view,
-                    folders = folderSummaries,
-                    notes = when (view) {
-                        is NotesView.Folder -> allNotes.filter { it.folderId == view.id }
-                        is NotesView.Unfiled -> unfiledNotes
-                        else -> allNotes
-                    },
-                    unfiledCount = unfiledNotes.size,
-                    hasAnyNotes = allNotes.isNotEmpty(),
-                )
+                val snapshot = buildNotesSnapshot(view)
                 if (generation.get() == gen) {
                     deliver(Runnable { uiDispatcher?.post { onLoaded(snapshot) } ?: onLoaded(snapshot) })
                 }
@@ -73,15 +70,41 @@ internal class OverlayNavigationLoader(
         }
     }
 
+    private fun buildNotesSnapshot(view: NotesView): NotesMenuSnapshot {
+        val folders = notes?.folders() ?: emptyList()
+        val allNotes = notes?.all() ?: emptyList()
+        // Single-pass count by folder to avoid N+1
+        val countsByFolder = countByFolder(allNotes)
+        val unfiledNotes = allNotes.filter { it.folderId == null }
+        val folderSummaries = folders.map { folder ->
+            FolderSummary(folder.id, folder.name, countsByFolder[folder.id] ?: 0)
+        }
+        return NotesMenuSnapshot(
+            actualView = view,
+            folders = folderSummaries,
+            notes = when (view) {
+                is NotesView.Folder -> allNotes.filter { it.folderId == view.id }
+                is NotesView.Unfiled -> unfiledNotes
+                else -> allNotes
+            },
+            unfiledCount = unfiledNotes.size,
+            hasAnyNotes = allNotes.isNotEmpty(),
+        )
+    }
+
     /** Load quick format data (LFM status + recovered meeting checkpoint) in background. */
     fun loadQuickFormat(onLoaded: (QuickFormatSnapshot) -> Unit) {
         val gen = generation.incrementAndGet()
         currentJob?.cancel()
+        if (synchronous) {
+            currentJob = null
+            val snapshot = buildQuickFormatSnapshot()
+            if (generation.get() == gen) onLoaded(snapshot)
+            return
+        }
         currentJob = ioDispatcher.launch {
             try {
-                val lfmInstalled = context?.let { LfmFormatEngine.isModelInstalled(it) } ?: false
-                val recovered = meetingSessionStore?.let { runCatching { it.loadActiveDraft() }.getOrNull() }
-                val snapshot = QuickFormatSnapshot(lfmInstalled, recovered)
+                val snapshot = buildQuickFormatSnapshot()
                 if (generation.get() == gen) {
                     deliver(Runnable { uiDispatcher?.post { onLoaded(snapshot) } ?: onLoaded(snapshot) })
                 }
@@ -89,6 +112,12 @@ internal class OverlayNavigationLoader(
                 // Cancelled by newer load
             }
         }
+    }
+
+    private fun buildQuickFormatSnapshot(): QuickFormatSnapshot {
+        val lfmInstalled = context?.let { LfmFormatEngine.isModelInstalled(it) } ?: false
+        val recovered = meetingSessionStore?.let { runCatching { it.loadActiveDraft() }.getOrNull() }
+        return QuickFormatSnapshot(lfmInstalled, recovered)
     }
 
     /** Cancel any pending load and increment generation to invalidate in-flight results. */

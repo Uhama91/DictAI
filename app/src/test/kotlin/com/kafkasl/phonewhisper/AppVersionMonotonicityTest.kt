@@ -12,8 +12,8 @@ class AppVersionMonotonicityTest {
     @Test fun androidVersionCodeExceedsAllPreviouslyPublishedPreviewBuilds() {
         assertTrue(
             "versionCode (${BuildConfig.VERSION_CODE}) must be strictly greater than 52 (0.9.23-dictai) to allow in-place updates on all devices",
-            BuildConfig.VERSION_CODE >= 54,
+            BuildConfig.VERSION_CODE >= 55,
         )
-        assertEquals("0.9.25-dictai", BuildConfig.VERSION_NAME)
+        assertEquals("0.9.26-dictai", BuildConfig.VERSION_NAME)
     }
 }

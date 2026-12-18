@@ -243,6 +243,7 @@ class OverlayService : Service() {
     private var stateIndicator: OverlayStateIndicatorView? = null
     private var loader: LoadingBorderView? = null
     private var liveText: OverlayTranscriptEditor? = null
+    private var draftExplicitlyClosed = false
     private var updatingLiveText = false
     private var liveEditorChanging = false
     private var imageIdsBeforeTextEdit: Set<String> = emptySet()
@@ -358,6 +359,7 @@ class OverlayService : Service() {
             deliver = { runnable -> main.post(runnable) },
             ioDispatcher = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             uiDispatcher = main,
+            synchronous = android.os.Build.FINGERPRINT == "robolectric",
         )
     }
     private var returnToTailButton: ImageButton? = null
@@ -863,6 +865,7 @@ class OverlayService : Service() {
             liveText?.hint = "Écoute en cours…"
             if (restored == null) { panelHidden = !prefs.showTranscript; panelExpanded = false }
             recoveredDraft = null
+            draftExplicitlyClosed = false
             persistDraft(rawTranscriptText())
             setLivePreviewVisible(true)
             vibrate(20)
@@ -1463,6 +1466,9 @@ class OverlayService : Service() {
         recoveredDraft = null
         activeNoteId = null
         purpose = DictationPurpose.MESSAGE
+        draftExplicitlyClosed = true
+        livePreviewPipeline.cancel()
+        asyncDraftPersister.cancelPending()
         draftStore.clear()
         refreshNoteImages()
         if (asrSession === run.session) asrSession = null
@@ -4377,6 +4383,8 @@ class OverlayService : Service() {
         recoveredDraft = null
         activeNoteId = null
         purpose = DictationPurpose.MESSAGE
+        draftExplicitlyClosed = true
+        livePreviewPipeline.cancel()
         asyncDraftPersister.cancelPending()
         draftStore.clear()
         refreshNoteImages()
@@ -4454,6 +4462,7 @@ class OverlayService : Service() {
             draftStore.captures(),
         )
         recoveredDraft = projection.rawText()
+        draftExplicitlyClosed = false
         editableTranscript.clear()
         editableTranscript.edit(projection.rawText())
         renderTranscriptProjection(projection, projection.rawText().length, projection.rawText().length)
@@ -4995,7 +5004,7 @@ class OverlayService : Service() {
     }
 
     override fun onDestroy() {
-        asyncDraftPersister.flushNow(rawTranscriptText())
+        if (!draftExplicitlyClosed) asyncDraftPersister.flushNow(rawTranscriptText())
         isRunning = false
         suppressionController?.stop()
         suppressionController = null
