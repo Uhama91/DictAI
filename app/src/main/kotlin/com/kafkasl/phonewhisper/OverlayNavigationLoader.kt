@@ -47,15 +47,17 @@ internal class OverlayNavigationLoader(
             try {
                 val folders = notes?.folders() ?: emptyList()
                 val allNotes = notes?.all() ?: emptyList()
-                val unfiledNotes = notes?.all(null) ?: emptyList()
+                // Single-pass count by folder to avoid N+1
+                val countsByFolder = countByFolder(allNotes)
+                val unfiledNotes = allNotes.filter { it.folderId == null }
                 val folderSummaries = folders.map { folder ->
-                    FolderSummary(folder.id, folder.name, notes?.all(folder.id)?.size ?: 0)
+                    FolderSummary(folder.id, folder.name, countsByFolder[folder.id] ?: 0)
                 }
                 val snapshot = NotesMenuSnapshot(
                     actualView = view,
                     folders = folderSummaries,
                     notes = when (view) {
-                        is NotesView.Folder -> notes?.all(view.id) ?: emptyList()
+                        is NotesView.Folder -> allNotes.filter { it.folderId == view.id }
                         is NotesView.Unfiled -> unfiledNotes
                         else -> allNotes
                     },
@@ -100,11 +102,6 @@ internal class OverlayNavigationLoader(
     fun close() {
         cancel()
         ioDispatcher.coroutineContext.cancel()
-    }
-
-    /** Compute folder counts in a single pass over notes (no N+1). */
-    fun countByFolder(notes: List<TranscriptNote>): Map<String?, Int> {
-        return notes.groupBy { it.folderId }.mapValues { (_, v) -> v.size }
     }
 
     companion object {

@@ -16,21 +16,22 @@ internal class LivePreviewPipeline<R>(
     private val transform: (String, String) -> R,
     private val deliver: (R) -> Unit,
     private val uiDispatcher: Handler? = null,
-    private val ioDispatcher: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val pending = AtomicReference<Snapshot?>(null)
     private var flushJob: Job? = null
+    private val lock = Any()
 
     /** Submit a new snapshot; the latest snapshot wins and processing is coalesced. */
+    @Synchronized
     fun submit(committed: String, tentative: String) {
         pending.set(Snapshot(committed, tentative))
         scheduleFlush()
     }
 
     private fun scheduleFlush() {
-        flushJob?.cancel()
-        flushJob = scope.launch {
+        synchronized(lock) { flushJob?.cancel() }
+        val job = scope.launch {
             try {
                 kotlinx.coroutines.delay(coalesceMs)
                 val snapshot = pending.getAndSet(null)
@@ -42,16 +43,19 @@ internal class LivePreviewPipeline<R>(
                 // Coalesced flush cancelled by a newer snapshot
             }
         }
+        synchronized(lock) { flushJob = job }
     }
 
     /** Cancel any pending coalesced work without delivering a stale snapshot. */
+    @Synchronized
     fun cancel() {
-        flushJob?.cancel()
+        synchronized(lock) { flushJob?.cancel() }
         flushJob = null
         pending.set(null)
     }
 
     /** Close the pipeline and release resources. */
+    @Synchronized
     fun close() {
         cancel()
         scope.coroutineContext.cancel()

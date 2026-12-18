@@ -22,16 +22,18 @@ internal class AsyncDraftPersister<T>(
 ) {
     private val pending = AtomicReference<T?>(null)
     private var debounceJob: Job? = null
+    private val lock = Any()
 
     /** Schedule the latest payload for writing after the debounce delay. */
+    @Synchronized
     fun schedule(payload: T) {
         pending.set(payload)
         scheduleDebounce()
     }
 
     private fun scheduleDebounce() {
-        debounceJob?.cancel()
-        debounceJob = ioDispatcher.launch {
+        synchronized(lock) { debounceJob?.cancel() }
+        val job = ioDispatcher.launch {
             try {
                 kotlinx.coroutines.delay(debounceMs)
                 val payload = pending.getAndSet(null)
@@ -40,14 +42,16 @@ internal class AsyncDraftPersister<T>(
                 // Debounced write cancelled by a newer schedule
             }
         }
+        synchronized(lock) { debounceJob = job }
     }
 
     /**
      * Cancel any pending write and execute the latest payload immediately on the IO dispatcher,
      * blocking until complete. If [payload] is provided, it is written instead of the pending one.
      */
+    @Synchronized
     fun flushNow(payload: T? = null): T? {
-        debounceJob?.cancel()
+        synchronized(lock) { debounceJob?.cancel() }
         debounceJob = null
         val toWrite = payload ?: pending.getAndSet(null)
         return toWrite?.let {
@@ -57,13 +61,15 @@ internal class AsyncDraftPersister<T>(
     }
 
     /** Cancel any pending write without executing it (e.g., after clearOpenDraft). */
+    @Synchronized
     fun cancelPending() {
-        debounceJob?.cancel()
+        synchronized(lock) { debounceJob?.cancel() }
         debounceJob = null
         pending.set(null)
     }
 
     /** Close the persister and release resources. */
+    @Synchronized
     fun close() {
         cancelPending()
         ioDispatcher.coroutineContext.cancel()

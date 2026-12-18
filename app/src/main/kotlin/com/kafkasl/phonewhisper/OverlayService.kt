@@ -336,59 +336,20 @@ class OverlayService : Service() {
                 val text = listOf(committed.trim(), tentative.trim()).filter { it.isNotEmpty() }.joinToString(" ")
                 if (text.isBlank()) Pair(EditableTranscript.UpdateResult("", 0), committed)
                 else Pair(editableTranscript.updateWithCaret(text, run.formatOptions.language,
-                    vocabularyCache) { normalizeRecognizedText(it, run.formatOptions) }, committed)
+                    vocabularyTerms()) { normalizeRecognizedText(it, run.formatOptions) }, committed)
             },
             deliver = deliverLabel@{ (result, committed) ->
                 val run = activeRun ?: return@deliverLabel
-                DictationPreviewPublicationGate.publishIfAllowed(
-                    isCurrentRun = isCurrentRun(run),
-                    isRecording = state == State.RECORDING,
-                    cancellation = run.cancellation,
-                ) {
-                    val editor = liveText ?: return@publishIfAllowed
-                    if (result.text.isNotEmpty()) editor.hint = "Touchez pour corriger pendant la dictée"
-                    val oldProjection = imageBlockRenderer.read(editor)
-                    val old = oldProjection.rawText()
-                    if (old != result.text) {
-                        updatingLiveText = true
-                        try {
-                            val prefix = old.commonPrefixWith(result.text).length
-                            val suffix = old.drop(prefix).commonSuffixWith(result.text.drop(prefix)).length
-                            val selectionStart = oldProjection.rawOffsetForEditor(editor.selectionStart.coerceAtLeast(0))
-                            val selectionEnd = oldProjection.rawOffsetForEditor(editor.selectionEnd.coerceAtLeast(0))
-                            val blocks = oldProjection.blocks.map { block ->
-                                val moved = DraftImageContext.move(
-                                    listOf(DraftImageCapture(block.id, block.rawOffset)),
-                                    old,
-                                    result.text,
-                                ).single()
-                                block.copy(rawOffset = moved.offset)
-                            }
-                            val nextProjection = TranscriptImageBlocks.fromBlocks(result.text, blocks)
-                            val mappedSelection = TranscriptSelectionMapping.afterReplacement(
-                                selectionStart, selectionEnd, prefix, old.length - suffix,
-                                result.text.length - suffix, result.text.length,
-                            )
-                            renderTranscriptProjection(
-                                nextProjection,
-                                mappedSelection?.start,
-                                mappedSelection?.end,
-                            )
-                        } finally { updatingLiveText = false }
-                    }
-                    asyncDraftPersister.schedule(result.text)
-                    checkpointMeetingParagraphs(committed)
-                    setLivePreviewVisible(true)
-                    tailFollower?.changed()
-                }
+                applyLivePreviewResult(run, result, committed)
             },
+            uiDispatcher = main,
         )
     }
     private val asyncDraftPersister by lazy { AsyncDraftPersister<String>(
         debounceMs = 400L,
         writer = { text -> draftStore.save(text) },
     ) }
-    private var vocabularyCache = emptyList<String>()
+    private var vocabularyCache: List<String>? = null
     private val navigationLoader by lazy {
         OverlayNavigationLoader(
             notes = notes,
@@ -887,6 +848,8 @@ class OverlayService : Service() {
             // panel layout synchronously on the main looper.  Publish the state
             // field first so the reader can drain AudioRecord during that work.
             state = State.RECORDING
+            // Initialize vocabulary cache once per recording session
+            vocabularyCache = Vocabulary.corrections(this).map { it.second }
             readerThread = launchAudioReader(run, ar, recordingPcm, bufSize)
             setState(State.RECORDING)
             val restored = recoveredDraft
@@ -1064,6 +1027,8 @@ class OverlayService : Service() {
             tapCoordinator.reset()
             run.captureGate.resume()
             run.startRequestedAtMs = SystemClock.elapsedRealtime()
+            // Refresh vocabulary cache on resume
+            vocabularyCache = Vocabulary.corrections(this).map { it.second }
             state = State.RECORDING
             readerThread = launchAudioReader(run, resumed, recordingPcm, bufferSize)
             setState(State.RECORDING)
@@ -1744,8 +1709,6 @@ class OverlayService : Service() {
 
     private fun updateLivePreview(committed: String, tentative: String) {
         val run = activeRun ?: return
-        // Update vocabulary cache once per run for the live preview
-        vocabularyCache = Vocabulary.corrections(this).map { it.second }
         livePreviewPipeline.submit(committed, tentative)
     }
 
@@ -1754,51 +1717,63 @@ class OverlayService : Service() {
         val text = listOf(committed.trim(), tentative.trim()).filter { it.isNotEmpty() }.joinToString(" ")
         if (text.isBlank()) return
         run.pendingPreview = committed to tentative
+        val result = editableTranscript.updateWithCaret(text, run.formatOptions.language,
+            vocabularyTerms()) { normalizeRecognizedText(it, run.formatOptions) }
+        applyLivePreviewResult(run, result, committed)
+    }
+
+    private fun applyLivePreviewResult(
+        run: ActiveDictationRun,
+        result: EditableTranscript.UpdateResult,
+        committed: String,
+    ) {
         DictationPreviewPublicationGate.publishIfAllowed(
             isCurrentRun = isCurrentRun(run),
             isRecording = state == State.RECORDING,
             cancellation = run.cancellation,
         ) {
-            val display = editableTranscript.updateWithCaret(text, run.formatOptions.language,
-                vocabularyCache) { normalizeRecognizedText(it, run.formatOptions) }
             val editor = liveText ?: return@publishIfAllowed
-            if (display.text.isNotEmpty()) editor.hint = "Touchez pour corriger pendant la dictée"
+            if (result.text.isNotEmpty()) editor.hint = "Touchez pour corriger pendant la dictée"
             val oldProjection = imageBlockRenderer.read(editor)
             val old = oldProjection.rawText()
-            if (old != display.text) {
+            if (old != result.text) {
                 updatingLiveText = true
                 try {
-                    val prefix = old.commonPrefixWith(display.text).length
-                    val suffix = old.drop(prefix).commonSuffixWith(display.text.drop(prefix)).length
+                    val prefix = old.commonPrefixWith(result.text).length
+                    val suffix = old.drop(prefix).commonSuffixWith(result.text.drop(prefix)).length
                     val selectionStart = oldProjection.rawOffsetForEditor(editor.selectionStart.coerceAtLeast(0))
                     val selectionEnd = oldProjection.rawOffsetForEditor(editor.selectionEnd.coerceAtLeast(0))
                     val blocks = oldProjection.blocks.map { block ->
                         val moved = DraftImageContext.move(
                             listOf(DraftImageCapture(block.id, block.rawOffset)),
                             old,
-                            display.text,
+                            result.text,
                         ).single()
                         block.copy(rawOffset = moved.offset)
                     }
-                    val nextProjection = TranscriptImageBlocks.fromBlocks(display.text, blocks)
-                    val mappedSelection = TranscriptSelectionMapping.afterReplacement(
-                        selectionStart, selectionEnd, prefix, old.length - suffix,
-                        display.text.length - suffix, display.text.length,
-                    )
-                    renderTranscriptProjection(
-                        nextProjection,
-                        mappedSelection?.start,
-                        mappedSelection?.end,
-                    )
+                    val nextProjection = TranscriptImageBlocks.fromBlocks(result.text, blocks)
+                    val target: Pair<Int?, Int?> = if (editableTranscript.isAnchoredMidText()) {
+                        result.caretOffset to result.caretOffset
+                    } else {
+                        val mapped = TranscriptSelectionMapping.afterReplacement(
+                            selectionStart, selectionEnd, prefix, old.length - suffix,
+                            result.text.length - suffix, result.text.length,
+                        )
+                        mapped?.start to mapped?.end
+                    }
+                    renderTranscriptProjection(nextProjection, target.first, target.second)
                 } finally { updatingLiveText = false }
             }
-            asyncDraftPersister.schedule(display.text)
+            asyncDraftPersister.schedule(result.text)
             checkpointMeetingParagraphs(committed)
             setLivePreviewVisible(true)
-            // Update tail follower with new caret position from the pipeline result
             tailFollower?.changed()
+            updateReturnToTailButtonVisibility()
         }
     }
+
+    private fun vocabularyTerms(): List<String> =
+        vocabularyCache ?: Vocabulary.corrections(this).map { it.second }.also { vocabularyCache = it }
 
     private fun checkpointMeetingParagraphs(committed: String) {
         if (!meetingModeActive) return
@@ -2784,6 +2759,11 @@ class OverlayService : Service() {
                 if (tailFollower?.followsTail == true) return false
                 return super.requestChildRectangleOnScreen(child, rectangle, immediate)
             }
+
+            override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+                super.onScrollChanged(l, t, oldl, oldt)
+                updateReturnToTailButtonVisibility()
+            }
         }.apply {
             isVerticalScrollBarEnabled = true
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -2984,6 +2964,7 @@ class OverlayService : Service() {
                     // Force immediate follow to tail
                     follower.changed()
                 }
+                updateReturnToTailButtonVisibility()
             }
         }
         panelBody.addView(returnToTailButton!!, FrameLayout.LayoutParams(
