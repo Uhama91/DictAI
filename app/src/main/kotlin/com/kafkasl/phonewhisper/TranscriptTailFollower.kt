@@ -43,6 +43,18 @@ internal class TranscriptTailFollower(
     fun resized() { if (state.following || state.pending) changed() }
     fun reset() { editor.removeCallbacks(retry); stopListening(); touching = false; state.reset() }
 
+    /** Immediate return to the tail (↓ button): bypasses the interaction/editing suspension. */
+    fun forceScrollToEnd() {
+        editor.removeCallbacks(retry)
+        stopListening()
+        touching = false
+        state.reset()
+        editor.scrollTo(0, 0)
+        val bottom = (editor.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
+        scroll.smoothScrollTo(0, bottom)
+        state.followed()
+    }
+
     private fun ready() = enabled() && state.ready(clock(), touching,
         editor.selectionStart != editor.selectionEnd, BaseInputConnection.getComposingSpanStart(editor.text) >= 0,
         editing = editing())
@@ -61,7 +73,7 @@ internal class TranscriptTailFollower(
     }
 
     private fun getTargetY(): Int {
-        return getCaretLineY?.invoke()
-            ?: (editor.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
+        return (getCaretLineY?.invoke()
+            ?: (editor.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0)).coerceAtLeast(0)
     }
 }

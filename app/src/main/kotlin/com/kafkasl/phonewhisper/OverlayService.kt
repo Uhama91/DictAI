@@ -2723,7 +2723,8 @@ class OverlayService : Service() {
                         invalidateNoteInsertion()
                         val projection = imageBlockRenderer.read(this@apply)
                         val raw = projection.rawText()
-                        editableTranscript.edit(raw)
+                        val caretOffset = projection.rawOffsetForEditor(selectionEnd.coerceAtLeast(0))
+                        editableTranscript.edit(raw, caretOffset = caretOffset)
                         if (recoveredDraft != null) recoveredDraft = raw
                         persistDraft(raw)
                         val visibleImageIds = projection.blocks.flatMap { it.images }.map { it.id }.toSet()
@@ -2794,7 +2795,7 @@ class OverlayService : Service() {
                 val line = layout.getLineForOffset(liveView.selectionEnd.coerceAtLeast(0))
                 val lineTop = layout.getLineTop(line)
                 val lineBottom = layout.getLineBottom(line)
-                (lineTop + lineBottom) / 2 - scroll.height / 2
+                ((lineTop + lineBottom) / 2 - scroll.height / 2).coerceAtLeast(0)
             }
         )
         val panelBody = object : FrameLayout(this) {
@@ -2962,14 +2963,11 @@ class OverlayService : Service() {
             visibility = View.GONE
             setOnClickListener {
                 editableTranscript.moveAnchorToEnd()
+                liveText?.endEditing()
                 liveText?.let { editor ->
                     editor.setSelection(editor.length())
-                    editor.onCaretTargeted?.invoke(editor.length())
                 }
-                tailFollower?.let { follower ->
-                    // Force immediate follow to tail
-                    follower.changed()
-                }
+                tailFollower?.forceScrollToEnd()
                 updateReturnToTailButtonVisibility()
             }
         }
@@ -3386,8 +3384,10 @@ class OverlayService : Service() {
         }
         container = pillView; pill = pillView; wave = waveView; loader = loaderView
         liveText = liveView
-        // Wire up onCaretTargeted to update return-to-tail button visibility
-        liveText?.onCaretTargeted = { offset ->
+        // Wire up onCaretTargeted: anchor the next recognition at the tapped caret (raw offset)
+        liveText?.onCaretTargeted = { editorOffset ->
+            val rawOffset = imageBlockRenderer.read(liveView).rawOffsetForEditor(editorOffset)
+            editableTranscript.setInsertionAnchor(rawOffset)
             updateReturnToTailButtonVisibility()
         }
         liveScroll = scroll
@@ -5005,6 +5005,9 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         if (!draftExplicitlyClosed) asyncDraftPersister.flushNow(rawTranscriptText())
+        asyncDraftPersister.close()
+        livePreviewPipeline.close()
+        navigationLoader.close()
         isRunning = false
         suppressionController?.stop()
         suppressionController = null
