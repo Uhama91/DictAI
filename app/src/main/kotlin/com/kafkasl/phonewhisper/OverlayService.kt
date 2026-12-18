@@ -2788,7 +2788,6 @@ class OverlayService : Service() {
         tailFollower = TranscriptTailFollower(
             liveView, scroll,
             editing = { liveView.isEditing },
-            enabled = { state == State.RECORDING && activeRun != null },
             getCaretLineY = {
                 val layout = liveView.layout
                 if (layout == null) return@TranscriptTailFollower (liveView.bottom + scroll.paddingBottom - scroll.height).coerceAtLeast(0)
@@ -2796,7 +2795,8 @@ class OverlayService : Service() {
                 val lineTop = layout.getLineTop(line)
                 val lineBottom = layout.getLineBottom(line)
                 ((lineTop + lineBottom) / 2 - scroll.height / 2).coerceAtLeast(0)
-            }
+            },
+            enabled = { state == State.RECORDING && activeRun != null }
         )
         val panelBody = object : FrameLayout(this) {
             private val backGesture = RightSwipeBackGesture(this@OverlayService)

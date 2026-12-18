@@ -12,8 +12,8 @@ internal class TranscriptTailFollower(
     private val scroll: ScrollView,
     private val editing: () -> Boolean = { editor.isFocused },
     private val clock: () -> Long = SystemClock::uptimeMillis,
-    private val enabled: () -> Boolean,
     private val getCaretLineY: (() -> Int)? = null,
+    private val enabled: () -> Boolean,
 ) {
     private val state = TranscriptFollowState()
     private var touching = false
